@@ -108,6 +108,8 @@ provision:
 - mode: user
   file: provision/herdr.sh
 - mode: user
+  file: provision/tmux.sh
+- mode: user
   file: provision/antigravity-cli.sh
 - mode: user
   file: provision/copilot-cli.sh
@@ -142,7 +144,7 @@ probes:
     # 完了マーカーファイルの確認ではなく実際のコマンドと公式 gh の動作を起動のたびに検証することで、
     # 再起動後のバイナリ欠損や不整合も確実に検知する（#25）。
     # apt-packages.sh・この cmds・README.md の「基本的なツール」表の整合性は scripts/lint.sh で検査する。
-    cmds=(git curl wget jq less ssh gcc g++ make rg fd fdfind unzip zip tree shellcheck nft python3 pip3 pipx node npm npx)
+    cmds=(git curl wget jq less ssh gcc g++ make rg fd fdfind unzip zip tree shellcheck nft tmux python3 pip3 pipx node npm npx)
     check_gh_repo() {
       local repo_list="${GITHUB_CLI_REPO_LIST:-/etc/apt/sources.list.d/github-cli.list}"
       local keyring="${GITHUB_CLI_KEYRING:-/etc/apt/keyrings/githubcli-archive-keyring.gpg}"
@@ -579,6 +581,267 @@ probes:
     until verify_herdr_config; do
       if [ "$SECONDS" -ge "$deadline" ]; then
         echo >&2 "herdr login shell configuration verification failed (${failure_reason})"
+        exit 1
+      fi
+      sleep "${PROBE_SLEEP:-3}"
+    done
+  hint: See "/var/log/cloud-init-output.log" in the guest
+- description: tmux configuration and plugins to be configured
+  script: |
+    #!/bin/bash
+    set -eu -o pipefail
+    # provision/tmux.sh が配置する ~/.tmux.conf（または XDG 設定）と、設定内で宣言されている管理対象プラグインを確認する。
+    # 利用者が設定ファイルを独自に編集してプラグインを外した場合や、独自シンボリックリンクを置いた状態も尊重する。
+    home_conf="${TMUX_HOME_CONF:-$HOME/.tmux.conf}"
+    xdg_conf="${TMUX_XDG_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/tmux/tmux.conf}"
+    failure_reason=""
+
+    inspect_tmux_plugins() {
+      local config_file="$1"
+      awk '
+        {
+          line = $0
+          sub(/\r$/, "", line)
+          if (line ~ /^[ \t]*#/) next
+          if (line !~ /^[ \t]*set(-option)?[ \t]+-[a-zA-Z]*g[a-zA-Z]*[ \t]+@plugin[ \t]+/) next
+          sub(/^[ \t]*set(-option)?[ \t]+-[a-zA-Z]*g[a-zA-Z]*[ \t]+@plugin[ \t]+/, "", line)
+          val = ""
+          c = substr(line, 1, 1)
+          if (c == "\047") {
+            rest = substr(line, 2)
+            pos = index(rest, "\047")
+            if (pos > 0) val = substr(rest, 1, pos - 1)
+          } else if (c == "\"") {
+            rest = substr(line, 2)
+            pos = index(rest, "\"")
+            if (pos > 0) val = substr(rest, 1, pos - 1)
+          } else {
+            sub(/[ \t]+#.*$/, "", line)
+            sub(/[ \t]+$/, "", line)
+            val = line
+          }
+          if (val == "") next
+          branch = ""
+          hpos = index(val, "#")
+          if (hpos > 0) {
+            branch = substr(val, hpos + 1)
+            repo = substr(val, 1, hpos - 1)
+          } else {
+            repo = val
+          }
+          sub(/^https?:\/\/(git::@)?github\.com\//, "", repo)
+          sub(/\.git$/, "", repo)
+          if (repo == "tmux-plugins/tpm" || repo == "tmux-plugins/tmux-sensible" || repo == "catppuccin/tmux" || repo == "tmux-plugins/tmux-resurrect" || repo == "tmux-plugins/tmux-continuum") {
+            n = split(repo, parts, "/")
+            dir_name = parts[n]
+            if (!(dir_name in seen)) {
+              seen[dir_name] = 1
+              order[++count] = dir_name
+            }
+            repo_map[dir_name] = repo
+            branch_map[dir_name] = branch
+          }
+        }
+        END {
+          for (i = 1; i <= count; i++) {
+            d = order[i]
+            print d "|" repo_map[d] "|" branch_map[d]
+          }
+        }
+      ' "${config_file}"
+    }
+
+    is_valid_plugin_repo() {
+      local dir="$1"
+      local plugin_name="${2:-$(basename "${dir}")}"
+      [ -d "${dir}" ] || return 1
+      [ -e "${dir}/.git" ] || return 1
+      GIT_CEILING_DIRECTORIES="$(dirname "${dir}")" git -C "${dir}" rev-parse --verify HEAD >/dev/null 2>&1 || return 1
+      local remotes
+      remotes=$(GIT_CEILING_DIRECTORIES="$(dirname "${dir}")" git -C "${dir}" remote 2>/dev/null || true)
+      [ -n "${remotes}" ] || return 1
+
+      case "${plugin_name}" in
+        tpm)
+          [ -f "${dir}/tpm" ] && [ -x "${dir}/tpm" ] && [ -s "${dir}/tpm" ] && \
+            [ -f "${dir}/bin/install_plugins" ] && [ -x "${dir}/bin/install_plugins" ] && [ -s "${dir}/bin/install_plugins" ] || return 1
+          ;;
+        tmux-sensible)
+          [ -f "${dir}/sensible.tmux" ] && [ -x "${dir}/sensible.tmux" ] && [ -s "${dir}/sensible.tmux" ] || return 1
+          ;;
+        tmux)
+          [ -f "${dir}/catppuccin.tmux" ] && [ -x "${dir}/catppuccin.tmux" ] && [ -s "${dir}/catppuccin.tmux" ] || return 1
+          ;;
+        tmux-resurrect)
+          [ -f "${dir}/resurrect.tmux" ] && [ -x "${dir}/resurrect.tmux" ] && [ -s "${dir}/resurrect.tmux" ] || return 1
+          ;;
+        tmux-continuum)
+          [ -f "${dir}/continuum.tmux" ] && [ -x "${dir}/continuum.tmux" ] && [ -s "${dir}/continuum.tmux" ] || return 1
+          ;;
+        *)
+          return 1
+          ;;
+      esac
+      return 0
+    }
+
+    resolve_tmux_paths() {
+      local home_conf="$1"
+      local xdg_conf="$2"
+      RESOLVED_TMUX_STATE=""
+      RESOLVED_TMUX_CONF=""
+      RESOLVED_TMUX_PLUGINS_DIR=""
+      RESOLVED_TMUX_MESSAGE=""
+
+      if [ -f "${xdg_conf}" ]; then
+        RESOLVED_TMUX_STATE="active"
+        RESOLVED_TMUX_CONF="${xdg_conf}"
+      elif [ -f "${home_conf}" ]; then
+        RESOLVED_TMUX_STATE="active"
+        RESOLVED_TMUX_CONF="${home_conf}"
+      elif [ -L "${home_conf}" ]; then
+        RESOLVED_TMUX_STATE="skip"
+        RESOLVED_TMUX_MESSAGE="${home_conf} is a dangling symlink"
+      elif [ -L "${xdg_conf}" ]; then
+        RESOLVED_TMUX_STATE="skip"
+        RESOLVED_TMUX_MESSAGE="${xdg_conf} is a dangling symlink"
+      elif [ -e "${home_conf}" ]; then
+        RESOLVED_TMUX_STATE="skip"
+        RESOLVED_TMUX_MESSAGE="${home_conf} is not a regular file"
+      elif [ -e "${xdg_conf}" ]; then
+        RESOLVED_TMUX_STATE="skip"
+        RESOLVED_TMUX_MESSAGE="${xdg_conf} is not a regular file"
+      else
+        RESOLVED_TMUX_STATE="missing"
+        RESOLVED_TMUX_MESSAGE="${home_conf} not found"
+      fi
+
+      local custom_plugins_dir=""
+      if [ "${RESOLVED_TMUX_STATE}" = "active" ]; then
+        custom_plugins_dir=$(awk -v home_dir="${HOME}" '
+          {
+            line = $0
+            sub(/\r$/, "", line)
+            if (line ~ /^[ \t]*#/) next
+            if (line ~ /^[ \t]*set(-environment|env)[ \t]+-[a-zA-Z]*g[a-zA-Z]*u[a-zA-Z]*[ \t]+TMUX_PLUGIN_MANAGER_PATH([ \t]|$)/ ||
+                line ~ /^[ \t]*set(-environment|env)[ \t]+-[a-zA-Z]*u[a-zA-Z]*g[a-zA-Z]*[ \t]+TMUX_PLUGIN_MANAGER_PATH([ \t]|$)/) {
+              custom_path = ""
+              custom_qtype = ""
+              next
+            }
+            if (line !~ /^[ \t]*set(-environment|env)[ \t]+-[a-zA-Z]*g[a-zA-Z]*[ \t]+TMUX_PLUGIN_MANAGER_PATH[ \t]+/) next
+            sub(/^[ \t]*set(-environment|env)[ \t]+-[a-zA-Z]*g[a-zA-Z]*[ \t]+TMUX_PLUGIN_MANAGER_PATH[ \t]+/, "", line)
+            val = ""
+            qtype = ""
+            c = substr(line, 1, 1)
+            if (c == "\047") {
+              rest = substr(line, 2)
+              pos = index(rest, "\047")
+              if (pos > 0) {
+                val = substr(rest, 1, pos - 1)
+                qtype = "sq"
+              }
+            } else if (c == "\"") {
+              rest = substr(line, 2)
+              pos = index(rest, "\"")
+              if (pos > 0) {
+                val = substr(rest, 1, pos - 1)
+                qtype = "dq"
+              }
+            } else {
+              sub(/[ \t]+#.*$/, "", line)
+              sub(/[ \t]+$/, "", line)
+              val = line
+              qtype = "raw"
+            }
+            if (val != "") {
+              custom_path = val
+              custom_qtype = qtype
+            }
+          }
+          END {
+            if (custom_path != "") {
+              raw_path = custom_path
+              if (custom_path == "~") {
+                custom_path = home_dir
+              } else if (substr(custom_path, 1, 2) == "~/") {
+                custom_path = home_dir substr(custom_path, 2)
+              } else if (custom_path == "$HOME" || (custom_qtype != "sq" && custom_path == "${HOME}")) {
+                custom_path = home_dir
+              } else if (substr(custom_path, 1, 6) == "$HOME/") {
+                custom_path = home_dir substr(custom_path, 6)
+              } else if (custom_qtype != "sq" && substr(custom_path, 1, 8) == "${HOME}/") {
+                custom_path = home_dir substr(custom_path, 8)
+              }
+              sub(/\/+$/, "", custom_path)
+              if (custom_path == "") custom_path = "/"
+              if (substr(custom_path, 1, 1) != "/" || custom_path == "/" || index(custom_path, "$") > 0) {
+                print "invalid:" raw_path
+              } else {
+                print "valid:" custom_path
+              }
+            }
+          }
+        ' "${RESOLVED_TMUX_CONF}")
+      fi
+
+      case "${custom_plugins_dir}" in
+        invalid:*)
+          RESOLVED_TMUX_STATE="skip"
+          RESOLVED_TMUX_MESSAGE="unsupported TMUX_PLUGIN_MANAGER_PATH '${custom_plugins_dir#invalid:}' in ${RESOLVED_TMUX_CONF}"
+          ;;
+        valid:*)
+          RESOLVED_TMUX_PLUGINS_DIR="${custom_plugins_dir#valid:}"
+          ;;
+        *)
+          if [ -f "${xdg_conf}" ]; then
+            RESOLVED_TMUX_PLUGINS_DIR="$(dirname "${xdg_conf}")/plugins"
+          else
+            RESOLVED_TMUX_PLUGINS_DIR="${HOME}/.tmux/plugins"
+          fi
+          ;;
+      esac
+    }
+
+    verify_tmux_setup() {
+      failure_reason=""
+      resolve_tmux_paths "${home_conf}" "${xdg_conf}"
+      case "${RESOLVED_TMUX_STATE}" in
+        active)
+          ;;
+        skip)
+          echo >&2 "warning: ${RESOLVED_TMUX_MESSAGE}; skipping probe check to preserve user config"
+          return 0
+          ;;
+        *)
+          failure_reason="${RESOLVED_TMUX_MESSAGE}"
+          return 1
+          ;;
+      esac
+
+      local plugins_out
+      if ! plugins_out=$(inspect_tmux_plugins "${RESOLVED_TMUX_CONF}"); then
+        failure_reason="failed to inspect ${RESOLVED_TMUX_CONF}"
+        return 1
+      fi
+
+      local entry dir_name repo _
+      while IFS= read -r entry; do
+        [ -n "${entry}" ] || continue
+        IFS='|' read -r dir_name repo _ <<< "${entry}"
+        if ! is_valid_plugin_repo "${RESOLVED_TMUX_PLUGINS_DIR}/${dir_name}" "${dir_name}"; then
+          failure_reason="plugin '${repo}' (${RESOLVED_TMUX_PLUGINS_DIR}/${dir_name}) is missing or invalid"
+          return 1
+        fi
+      done <<< "${plugins_out}"
+
+      return 0
+    }
+
+    deadline=$((SECONDS + ${PROBE_TIMEOUT:-30}))
+    until verify_tmux_setup; do
+      if [ "$SECONDS" -ge "$deadline" ]; then
+        echo >&2 "tmux configuration verification failed (${failure_reason})"
         exit 1
       fi
       sleep "${PROBE_SLEEP:-3}"

@@ -151,6 +151,7 @@ jobs:
           limactl shell ci gh --version
           limactl shell ci docker info
           limactl shell ci herdr --version
+          limactl shell ci tmux -V
           limactl shell ci agy --version
           limactl shell ci copilot --version
           limactl shell ci mise --version
@@ -160,6 +161,19 @@ jobs:
           echo "Verifying herdr login shell configuration..."
           limactl shell ci herdr config check
           limactl shell ci bash -c 'grep -Fq "shell_mode = \"login\"" "$HOME/.config/herdr/config.toml"'
+
+          echo "Verifying tmux configuration and plugins..."
+          limactl shell ci bash -c '
+            set -eux -o pipefail
+            test -f "$HOME/.tmux.conf"
+            grep -Fq "set -g bell-action any" "$HOME/.tmux.conf"
+            grep -Fq "set -g visual-bell off" "$HOME/.tmux.conf"
+            grep -Fq "@catppuccin_status_host" "$HOME/.tmux.conf"
+            for p in tpm tmux-sensible tmux tmux-resurrect tmux-continuum; do
+              test -d "$HOME/.tmux/plugins/$p/.git"
+              git -C "$HOME/.tmux/plugins/$p" rev-parse --verify HEAD >/dev/null
+            done
+          '
 
           echo "Verifying Git commit signing inside VM..."
           limactl shell ci bash -c '
@@ -216,6 +230,13 @@ jobs:
             herdr_markers=$(grep -c "added by lima-coding-sandbox provision/herdr.sh" ~/.config/herdr/config.toml || true)
             [ "$herdr_markers" -eq 1 ]
             herdr config check
+
+            # tmux config and plugins remain intact after restart
+            test -f ~/.tmux.conf
+            for p in tpm tmux-sensible tmux tmux-resurrect tmux-continuum; do
+              test -d "$HOME/.tmux/plugins/$p/.git"
+              git -C "$HOME/.tmux/plugins/$p" rev-parse --verify HEAD >/dev/null
+            done
           '
 
       - name: Dump logs on failure

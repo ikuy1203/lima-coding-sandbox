@@ -87,6 +87,9 @@ limactl shell "${NAME}" bash -c '
   herdr_ver=$("${HOME}/.local/bin/herdr" --version 2>/dev/null | awk "NR==1 {print \$2}") || herdr_ver=""
   print_ver "herdr" "${herdr_ver}"
 
+  tmux_ver=$(tmux -V 2>/dev/null | sed -n "1p" | sed -E "s/^tmux //") || tmux_ver=""
+  print_ver "tmux" "${tmux_ver}"
+
   mpg123_ver=$(mpg123 --version 2>/dev/null | awk "NR==1 {print \$2}") || mpg123_ver=""
   print_ver "mpg123" "${mpg123_ver}"
 

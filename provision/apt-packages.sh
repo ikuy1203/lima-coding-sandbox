@@ -36,6 +36,8 @@ base_packages=(
   shellcheck
   # ファイアウォール（provision/host-loopback-firewall.sh で使う nft コマンド）
   nftables
+  # ターミナルマルチプレクサ（設定とプラグインは provision/tmux.sh で配置）
+  tmux
   # Python（python3 -m venv / pip3 / pipx）
   python3-venv python3-pip pipx
   # Node.js（node / npm / npx）

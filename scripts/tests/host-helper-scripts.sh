@@ -615,8 +615,8 @@ EOF
     log_fail "${suite}: make update checks failed (missing=${upd_missing_rc}, stopped=${upd_stopped_rc}, badname_calls=${upd_badname_lima_calls}, normal=${upd_normal_ok}, notice=${upd_notice_ok}, apt_calls=${upd_notice_apt_update_calls}, herdr_fail=${upd_herdr_fail_rc}, fail_rc=${upd_fail_rc}, apt_fail_rc=${upd_apt_fail_rc}, nonlock_rc=${upd_apt_nonlock_rc})"
   fi
 
-  # 4.22 make versions (scripts/versions.sh) および make help: 全 14 項目のバージョン一覧表示とターゲット一覧
-  log_test "${suite}: make versions outputs all 14 environment items and make help lists update/versions"
+  # 4.22 make versions (scripts/versions.sh) および make help: 全 15 項目のバージョン一覧表示とターゲット一覧
+  log_test "${suite}: make versions outputs all 15 environment items and make help lists update/versions"
   local ver_guest_home="${test_dir}/ver_guest_home"
   local ver_guest_bin="${test_dir}/ver_guest_bin"
   local fake_os_release="${test_dir}/os-release"
@@ -679,6 +679,12 @@ EOF
 echo "mpg123 1.33.3"
 EOF
   chmod +x "${ver_guest_bin}/mpg123"
+
+  cat > "${ver_guest_bin}/tmux" << 'EOF'
+#!/bin/bash
+echo "tmux 3.6a"
+EOF
+  chmod +x "${ver_guest_bin}/tmux"
 
   cat > "${ver_guest_home}/.local/bin/herdr" << 'EOF'
 #!/bin/bash
@@ -763,6 +769,7 @@ EOF
      printf '%s\n' "${ver_out}" | grep -Eq '^Node\.js[[:space:]]+22\.22\.1$' && \
      printf '%s\n' "${ver_out}" | grep -Eq '^Docker Engine[[:space:]]+29\.8\.2$' && \
      printf '%s\n' "${ver_out}" | grep -Eq '^herdr[[:space:]]+0\.9\.3$' && \
+     printf '%s\n' "${ver_out}" | grep -Eq '^tmux[[:space:]]+3\.6a$' && \
      printf '%s\n' "${ver_out}" | grep -Eq '^mpg123[[:space:]]+1\.33\.3$' && \
      printf '%s\n' "${ver_out}" | grep -Eq '^Antigravity CLI[[:space:]]+1\.2\.16$' && \
      printf '%s\n' "${ver_out}" | grep -Eq '^GitHub Copilot CLI[[:space:]]+1\.0\.91$' && \
@@ -772,7 +779,7 @@ EOF
      printf '%s\n' "${ver_partial_out}" | grep -Eq '^mise[[:space:]]+2026\.10\.7$' && \
      printf '%s\n' "${help_out}" | grep -q "make update" && \
      printf '%s\n' "${help_out}" | grep -q "make versions"; then
-    log_pass "${suite}: make versions outputs all 14 environment items and make help lists update/versions"
+    log_pass "${suite}: make versions outputs all 15 environment items and make help lists update/versions"
   else
     log_fail "${suite}: make versions or make help checks failed (missing=${ver_missing_rc}, stopped=${ver_stopped_rc}, ok=${ver_ok})"
   fi
@@ -952,5 +959,124 @@ EOF
     log_pass "${suite}: make ssh-config status checks, Include snippet, ssh -G detection, and ssh.config output"
   else
     log_fail "${suite}: make ssh-config checks failed (badname=${ssh_cfg_badname_rc}, calls=${ssh_cfg_badname_calls}, missing=${ssh_cfg_missing_rc}, stopped=${ssh_cfg_stopped_rc}, nofile=${ssh_cfg_nofile_rc}, empty=${ssh_cfg_emptyfile_rc}, unconf=${ssh_cfg_unconf_ok}, upper=${ssh_cfg_upper_ok}, unknown=${ssh_cfg_unknown_ok}, conf=${ssh_cfg_conf_ok}, mismatch=${ssh_cfg_mismatch_ok})"
+  fi
+
+  # 4.24 make tmux (scripts/tmux.sh): SESSION 事前検証・既存セッション attach / main 作成・空白含む SESSION 正規化・TMUX 変数解除
+  log_test "${suite}: make tmux session validation, attach/create fallback, and SESSION normalization"
+  local tmux_guest_home="${test_dir}/tmux_guest_home"
+  local tmux_guest_bin="${test_dir}/tmux_guest_bin"
+  local tmux_log="${test_dir}/tmux_cmd.log"
+  mkdir -p "${tmux_guest_home}" "${tmux_guest_bin}"
+
+  cat > "${tmux_guest_bin}/tmux" << 'EOF'
+#!/bin/bash
+set -eu
+if [ "${1:-}" = "has-session" ]; then
+  if [ "${STUB_TMUX_HAS_SESSION:-0}" = "1" ]; then
+    exit 0
+  fi
+  exit 1
+fi
+printf 'TMUX=%s\n' "${TMUX-<unset>}" > "${STUB_TMUX_LOG}"
+for arg in "$@"; do
+  printf '%s\n' "${arg}" >> "${STUB_TMUX_LOG}"
+done
+exit 0
+EOF
+  chmod +x "${tmux_guest_bin}/tmux"
+
+  # 不正な SESSION（先頭の '-'、':'、'.'）は _check-tmux で起動前に即時拒否されること
+  local tmux_bad_dash_rc=0 tmux_bad_colon_rc=0 tmux_bad_dot_rc=0
+  : > "${lima_log}"
+  (
+    export PATH="${fake_bin}:${PATH}"
+    export STUB_LIMACTL_LOG="${lima_log}"
+    export STUB_LIMA_STATUS_OUTPUT="coding-sandbox Stopped"
+    make -f "${REPO_ROOT}/Makefile" tmux ENV_FILE="${empty_env}" SESSION="-bad" >/dev/null 2>&1
+  ) || tmux_bad_dash_rc=$?
+  (
+    export PATH="${fake_bin}:${PATH}"
+    export STUB_LIMACTL_LOG="${lima_log}"
+    export STUB_LIMA_STATUS_OUTPUT="coding-sandbox Stopped"
+    make -f "${REPO_ROOT}/Makefile" tmux ENV_FILE="${empty_env}" SESSION="foo:bar" >/dev/null 2>&1
+  ) || tmux_bad_colon_rc=$?
+  (
+    export PATH="${fake_bin}:${PATH}"
+    export STUB_LIMACTL_LOG="${lima_log}"
+    export STUB_LIMA_STATUS_OUTPUT="coding-sandbox Stopped"
+    make -f "${REPO_ROOT}/Makefile" tmux ENV_FILE="${empty_env}" SESSION="foo.bar" >/dev/null 2>&1
+  ) || tmux_bad_dot_rc=$?
+  local tmux_bad_starts
+  tmux_bad_starts=$(grep -cx "start" "${lima_log}" || true)
+
+  # SESSION 未指定 + 既存セッションあり -> attach-session（かつ TMUX 環境変数が unset されること）
+  : > "${tmux_log}"
+  local tmux_attach_ok=0
+  (
+    export PATH="${fake_bin}:${PATH}"
+    export TMUX="/tmp/host-tmux,123,0"
+    export STUB_LIMACTL_LOG="${lima_log}"
+    export STUB_LIMA_STATUS_OUTPUT="coding-sandbox Running"
+    export STUB_LIMA_GUEST_HOME="${tmux_guest_home}"
+    export STUB_LIMA_GUEST_PATH="${tmux_guest_bin}:${default_path}:${PATH}"
+    export STUB_TMUX_HAS_SESSION=1
+    export STUB_TMUX_LOG="${tmux_log}"
+    make -f "${REPO_ROOT}/Makefile" tmux ENV_FILE="${empty_env}" >/dev/null 2>&1
+  ) && tmux_attach_ok=1
+  local tmux_attach_dump
+  tmux_attach_dump=$(cat "${tmux_log}")
+
+  # SESSION 未指定 + 既存セッションなし -> new-session -s main
+  : > "${tmux_log}"
+  local tmux_new_ok=0
+  (
+    export PATH="${fake_bin}:${PATH}"
+    export STUB_LIMACTL_LOG="${lima_log}"
+    export STUB_LIMA_STATUS_OUTPUT="coding-sandbox Running"
+    export STUB_LIMA_GUEST_HOME="${tmux_guest_home}"
+    export STUB_LIMA_GUEST_PATH="${tmux_guest_bin}:${default_path}:${PATH}"
+    export STUB_TMUX_HAS_SESSION=0
+    export STUB_TMUX_LOG="${tmux_log}"
+    make -f "${REPO_ROOT}/Makefile" tmux ENV_FILE="${empty_env}" >/dev/null 2>&1
+  ) && tmux_new_ok=1
+  local tmux_new_dump
+  tmux_new_dump=$(cat "${tmux_log}")
+
+  # SESSION 指定（前後空白・引用符・内部空白あり）-> 正規化され単一引数として new-session -A -s に渡ること
+  : > "${tmux_log}"
+  local tmux_named_ok=0
+  (
+    export PATH="${fake_bin}:${PATH}"
+    export TMUX="/tmp/host-tmux,123,0"
+    export STUB_LIMACTL_LOG="${lima_log}"
+    export STUB_LIMA_STATUS_OUTPUT="coding-sandbox Running"
+    export STUB_LIMA_GUEST_HOME="${tmux_guest_home}"
+    export STUB_LIMA_GUEST_PATH="${tmux_guest_bin}:${default_path}:${PATH}"
+    export STUB_TMUX_LOG="${tmux_log}"
+    make -f "${REPO_ROOT}/Makefile" tmux ENV_FILE="${empty_env}" 'SESSION=  "my work"  ' >/dev/null 2>&1
+  ) && tmux_named_ok=1
+  local tmux_named_dump
+  tmux_named_dump=$(cat "${tmux_log}")
+
+  if [ "${tmux_bad_dash_rc}" -ne 0 ] && [ "${tmux_bad_colon_rc}" -ne 0 ] && [ "${tmux_bad_dot_rc}" -ne 0 ] && \
+     [ "${tmux_bad_starts}" -eq 0 ] && \
+     [ "${tmux_attach_ok}" -eq 1 ] && \
+     printf '%s\n' "${tmux_attach_dump}" | grep -qx "TMUX=<unset>" && \
+     printf '%s\n' "${tmux_attach_dump}" | grep -qx "attach-session" && \
+     [ "${tmux_new_ok}" -eq 1 ] && \
+     printf '%s\n' "${tmux_new_dump}" | grep -qx "new-session" && \
+     printf '%s\n' "${tmux_new_dump}" | grep -qx -- "-A" && \
+     printf '%s\n' "${tmux_new_dump}" | grep -qx -- "-s" && \
+     printf '%s\n' "${tmux_new_dump}" | grep -qx "main" && \
+     [ "${tmux_named_ok}" -eq 1 ] && \
+     printf '%s\n' "${tmux_named_dump}" | grep -qx "TMUX=<unset>" && \
+     printf '%s\n' "${tmux_named_dump}" | grep -qx "new-session" && \
+     printf '%s\n' "${tmux_named_dump}" | grep -qx -- "-A" && \
+     printf '%s\n' "${tmux_named_dump}" | grep -qx -- "-s" && \
+     printf '%s\n' "${tmux_named_dump}" | grep -qx "my work" && \
+     printf '%s\n' "${help_out}" | grep -q "make tmux"; then
+    log_pass "${suite}: make tmux session validation, attach/create fallback, and SESSION normalization"
+  else
+    log_fail "${suite}: make tmux checks failed (dash=${tmux_bad_dash_rc}, colon=${tmux_bad_colon_rc}, dot=${tmux_bad_dot_rc}, starts=${tmux_bad_starts}, attach=${tmux_attach_ok}, new=${tmux_new_ok}, named=${tmux_named_ok})"
   fi
 }

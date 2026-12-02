@@ -34,7 +34,7 @@
 
 ### 1. make による起動前の自動検査・防止（推奨）
 
-`Makefile` 経由で操作する場合（`make start`、`make shell`、`make herdr` など）、VM の作成前および起動前にマウント設定の有無を自動検査します。
+`Makefile` 経由で操作する場合（`make start`、`make shell`、`make herdr`、`make tmux` など）、VM の作成前および起動前にマウント設定の有無を自動検査します。
 
 - **作成前（`make create`）**: `limactl template yq` でグローバル設定をマージしたテンプレートを検査し、マウントが検出された場合はインスタンスを作成せずにエラー終了します。
 - **起動前（`make start`）**: `limactl list` でインスタンスに反映されるマウント設定を検査し、マウントが検出された場合は起動せずにエラー終了します。既に VM が起動中の状態でマウントが確認された場合は、安全のため自動で `limactl stop` を実行して停止します。
@@ -54,7 +54,7 @@
 このとき `limactl start` は次の表示から先に進まず、タイムアウト（既定は 10 分）後にエラー（終了コード 1）で終了します。
 
 ```text
-Waiting for the optional requirement 1 of 10: `no host directories to be mounted`
+Waiting for the optional requirement 1 of 11: `no host directories to be mounted`
 ...
 did not receive an event with the `running` status
 ```

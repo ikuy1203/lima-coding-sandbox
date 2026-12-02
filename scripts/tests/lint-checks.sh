@@ -185,14 +185,14 @@ EOF
   log_test "${suite}: detects package, probe command, and CLI binary mismatch with README"
   local repo_pkg="${test_dir}/repo_pkg"
   setup_repo_copy "${repo_pkg}"
-  awk '{ gsub(/shellcheck/, "shellcheck tmux"); print }' "${repo_pkg}/provision/apt-packages.sh" > "${repo_pkg}/provision/apt-packages.sh.tmp"
+  awk '{ gsub(/shellcheck/, "shellcheck unlistedpkg"); print }' "${repo_pkg}/provision/apt-packages.sh" > "${repo_pkg}/provision/apt-packages.sh.tmp"
   mv "${repo_pkg}/provision/apt-packages.sh.tmp" "${repo_pkg}/provision/apt-packages.sh"
   local pkg_err="${test_dir}/pkg.stderr"
   local pkg_failed=0
   LINT_REPO_ROOT="${repo_pkg}" PATH="${fake_bin}:${PATH}" bash "${REPO_ROOT}/scripts/lint.sh" 2>"${pkg_err}" || pkg_failed=1
 
   setup_repo_copy "${repo_pkg}"
-  awk '{ gsub(/cmds=\(git /, "cmds=(git tmux "); print }' "${repo_pkg}/coding-sandbox.yaml" > "${repo_pkg}/coding-sandbox.yaml.tmp"
+  awk '{ gsub(/cmds=\(git /, "cmds=(git unlistedcmd "); print }' "${repo_pkg}/coding-sandbox.yaml" > "${repo_pkg}/coding-sandbox.yaml.tmp"
   mv "${repo_pkg}/coding-sandbox.yaml.tmp" "${repo_pkg}/coding-sandbox.yaml"
   local cmd_err="${test_dir}/cmd.stderr"
   local cmd_failed=0
@@ -205,8 +205,8 @@ EOF
   local bin_failed=0
   LINT_REPO_ROOT="${repo_pkg}" PATH="${fake_bin}:${PATH}" bash "${REPO_ROOT}/scripts/lint.sh" 2>"${bin_err}" || bin_failed=1
 
-  if [ "${pkg_failed}" -eq 1 ] && grep -q "packages in provision/apt-packages.sh.*missing: tmux" "${pkg_err}" && \
-     [ "${cmd_failed}" -eq 1 ] && grep -q "probe basic tools commands.*missing: tmux" "${cmd_err}" && \
+  if [ "${pkg_failed}" -eq 1 ] && grep -q "packages in provision/apt-packages.sh.*missing: unlistedpkg" "${pkg_err}" && \
+     [ "${cmd_failed}" -eq 1 ] && grep -q "probe basic tools commands.*missing: unlistedcmd" "${cmd_err}" && \
      [ "${bin_failed}" -eq 1 ] && grep -q "CLI binary '~/.local/bin/unlistedcli'" "${bin_err}"; then
     log_pass "${suite}: detects package, probe command, and CLI binary mismatch with README"
   else
@@ -324,6 +324,30 @@ EOF
   local drift_herdr_probe_failed=0
   LINT_REPO_ROOT="${repo_drift}" PATH="${fake_bin}:${PATH}" bash "${REPO_ROOT}/scripts/lint.sh" 2>"${drift_herdr_probe_err}" || drift_herdr_probe_failed=1
 
+  # 8.6f3 inspect_tmux_plugins() の不一致（coding-sandbox.yaml tmux configuration and plugins probe）
+  setup_repo_copy "${repo_drift}"
+  awk '{ gsub(/catppuccin\/tmux/, "catppuccin/other"); print }' "${repo_drift}/coding-sandbox.yaml" > "${repo_drift}/coding-sandbox.yaml.tmp"
+  mv "${repo_drift}/coding-sandbox.yaml.tmp" "${repo_drift}/coding-sandbox.yaml"
+  local drift_tmux_probe_err="${test_dir}/drift_tmux_probe.stderr"
+  local drift_tmux_probe_failed=0
+  LINT_REPO_ROOT="${repo_drift}" PATH="${fake_bin}:${PATH}" bash "${REPO_ROOT}/scripts/lint.sh" 2>"${drift_tmux_probe_err}" || drift_tmux_probe_failed=1
+
+  # 8.6f4 is_valid_plugin_repo() の不一致（coding-sandbox.yaml tmux configuration and plugins probe）
+  setup_repo_copy "${repo_drift}"
+  awk '{ gsub(/catppuccin\.tmux/, "other.tmux"); print }' "${repo_drift}/coding-sandbox.yaml" > "${repo_drift}/coding-sandbox.yaml.tmp"
+  mv "${repo_drift}/coding-sandbox.yaml.tmp" "${repo_drift}/coding-sandbox.yaml"
+  local drift_tmux_valid_err="${test_dir}/drift_tmux_valid.stderr"
+  local drift_tmux_valid_failed=0
+  LINT_REPO_ROOT="${repo_drift}" PATH="${fake_bin}:${PATH}" bash "${REPO_ROOT}/scripts/lint.sh" 2>"${drift_tmux_valid_err}" || drift_tmux_valid_failed=1
+
+  # 8.6f5 resolve_tmux_paths() の不一致（coding-sandbox.yaml tmux configuration and plugins probe）
+  setup_repo_copy "${repo_drift}"
+  awk '{ gsub(/is a dangling symlink/, "is broken symlink"); print }' "${repo_drift}/coding-sandbox.yaml" > "${repo_drift}/coding-sandbox.yaml.tmp"
+  mv "${repo_drift}/coding-sandbox.yaml.tmp" "${repo_drift}/coding-sandbox.yaml"
+  local drift_tmux_paths_err="${test_dir}/drift_tmux_paths.stderr"
+  local drift_tmux_paths_failed=0
+  LINT_REPO_ROOT="${repo_drift}" PATH="${fake_bin}:${PATH}" bash "${REPO_ROOT}/scripts/lint.sh" 2>"${drift_tmux_paths_err}" || drift_tmux_paths_failed=1
+
   # 8.6g cleanup() の不一致（provision/antigravity-cli.sh）および基準ファイル（provision/github-cli.sh）のドリフト・diff 出力
   setup_repo_copy "${repo_drift}"
   awk '{ gsub(/rm -f "\$\{tmp_files\[@\]\}"/, "rm -rf \"${tmp_files[@]}\""); print }' "${repo_drift}/provision/antigravity-cli.sh" > "${repo_drift}/provision/antigravity-cli.sh.tmp"
@@ -394,6 +418,9 @@ EOF
      [ "${drift_gh_apt_failed}" -eq 1 ] && grep -q "function 'is_official_gh_repo_configured()' in provision/apt-packages.sh does not match 'is_repo_configured()' in provision/github-cli.sh" "${drift_gh_apt_err}" && \
      [ "${drift_gh_probe_failed}" -eq 1 ] && grep -q "function 'check_gh_repo()' in coding-sandbox.yaml (probes\[1\]) does not match 'is_repo_configured()' in provision/github-cli.sh" "${drift_gh_probe_err}" && \
      [ "${drift_herdr_probe_failed}" -eq 1 ] && grep -q "function 'inspect_herdr_config()' in coding-sandbox.yaml (probes\[.*\]) does not match 'inspect_herdr_config()' in provision/herdr.sh" "${drift_herdr_probe_err}" && \
+     [ "${drift_tmux_probe_failed}" -eq 1 ] && grep -q "function 'inspect_tmux_plugins()' in coding-sandbox.yaml (probes\[.*\]) does not match 'inspect_tmux_plugins()' in provision/tmux.sh" "${drift_tmux_probe_err}" && \
+     [ "${drift_tmux_valid_failed}" -eq 1 ] && grep -q "function 'is_valid_plugin_repo()' in coding-sandbox.yaml (probes\[.*\]) does not match 'is_valid_plugin_repo()' in provision/tmux.sh" "${drift_tmux_valid_err}" && \
+     [ "${drift_tmux_paths_failed}" -eq 1 ] && grep -q "function 'resolve_tmux_paths()' in coding-sandbox.yaml (probes\[.*\]) does not match 'resolve_tmux_paths()' in provision/tmux.sh" "${drift_tmux_paths_err}" && \
      [ "${drift_cleanup_failed}" -eq 1 ] && grep -q "function 'cleanup()' in provision/antigravity-cli.sh does not match" "${drift_cleanup_err}" && \
      [ "${drift_ref_failed}" -eq 1 ] && [ "$(grep -c "function 'download_file()' in provision/.* does not match 'download_file()' in provision/github-cli.sh" "${drift_ref_err}")" -eq 5 ] && \
      grep -q "^--- provision/github-cli.sh:download_file()" "${drift_ref_err}" && grep -q "DOWNLOAD_CONNECT_TIMEOUT" "${drift_ref_err}" && \
@@ -407,7 +434,7 @@ EOF
      [ "${blank_line_rc}" -eq 0 ]; then
     log_pass "${suite}: detects drift in duplicated functions across provision/*.sh and coding-sandbox.yaml"
   else
-    log_fail "${suite}: failed to detect duplicated function drift (curl_rc=${drift_curl_rc_failed}, http=${drift_http_failed}, dl=${drift_dl_failed}, verify=${drift_verify_failed}, gh_apt=${drift_gh_apt_failed}, gh_probe=${drift_gh_probe_failed}, herdr_probe=${drift_herdr_probe_failed}, cleanup=${drift_cleanup_failed}, ref=${drift_ref_failed}, missing=${missing_fn_failed}, keyring=${drift_keyring_failed}, empty_default=${drift_empty_default_failed}, quoted_hash=${drift_quoted_hash_failed}, repo_list=${drift_repo_list_failed}, blank_rc=${blank_line_rc})"
+    log_fail "${suite}: failed to detect duplicated function drift (curl_rc=${drift_curl_rc_failed}, http=${drift_http_failed}, dl=${drift_dl_failed}, verify=${drift_verify_failed}, gh_apt=${drift_gh_apt_failed}, gh_probe=${drift_gh_probe_failed}, herdr_probe=${drift_herdr_probe_failed}, tmux_probe=${drift_tmux_probe_failed}, tmux_valid=${drift_tmux_valid_failed}, tmux_paths=${drift_tmux_paths_failed}, cleanup=${drift_cleanup_failed}, ref=${drift_ref_failed}, missing=${missing_fn_failed}, keyring=${drift_keyring_failed}, empty_default=${drift_empty_default_failed}, quoted_hash=${drift_quoted_hash_failed}, repo_list=${drift_repo_list_failed}, blank_rc=${blank_line_rc})"
   fi
 
   # 8.7 LIMA_HOME の一時ディレクトリ隔離と終了時クリーンアップの検証
