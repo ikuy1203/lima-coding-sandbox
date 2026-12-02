@@ -723,6 +723,21 @@ else
   fi
 fi
 
+tmux_probe_idx=$(find_probe_index "${template}" "tmux configuration and plugins" || printf '?')
+tmux_probe_script=$(extract_probe_script "${template}" "tmux configuration and plugins")
+for tmux_fn in inspect_tmux_plugins is_valid_plugin_repo resolve_tmux_paths; do
+  if ! tmux_cfg_ref_body=$(extract_sh_function_body "${tmux_fn}" "provision/tmux.sh"); then
+    lint_err "could not extract function '${tmux_fn}()' from provision/tmux.sh"
+  elif [ -z "${tmux_probe_script}" ] || ! tmux_cfg_probe_body=$(extract_sh_function_body "${tmux_fn}" <<< "${tmux_probe_script}"); then
+    lint_err "could not extract function '${tmux_fn}()' from tmux configuration and plugins probe in ${template}"
+  else
+    compare_function_bodies \
+      "provision/tmux.sh:${tmux_fn}()" "${tmux_cfg_ref_body}" \
+      "${template} (probes[${tmux_probe_idx}]):${tmux_fn}()" "${tmux_cfg_probe_body}" \
+      "function '${tmux_fn}()' in ${template} (probes[${tmux_probe_idx}]) does not match '${tmux_fn}()' in provision/tmux.sh"
+  fi
+done
+
 # GITHUB_CLI_KEYRING / GITHUB_CLI_REPO_LIST の既定値リテラルの整合性検査
 extract_env_default_literals() {
   local var_name="$1"

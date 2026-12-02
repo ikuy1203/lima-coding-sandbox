@@ -16,7 +16,7 @@ test_probes() {
   mkdir -p "${fake_bin}" "${fake_home}/.local/bin" "${fake_home}/.ssh"
 
   # 基本コマンドのスタブを作成（git, timeout は本物を実行するため含めない）
-  local basic_cmds=(curl wget jq less ssh gcc g++ make rg fd fdfind unzip zip tree shellcheck nft python3 pip3 pipx node npm npx)
+  local basic_cmds=(curl wget jq less ssh gcc g++ make rg fd fdfind unzip zip tree shellcheck nft tmux python3 pip3 pipx node npm npx)
   create_noop_stubs "${fake_bin}" "${basic_cmds[@]}"
 
   create_stub_dpkg "${fake_bin}"
@@ -632,5 +632,243 @@ EOF
     log_pass "${suite}: probe herdr login shell configuration verifies config.toml and reports causes"
   else
     log_fail "${suite}: probe herdr login shell configuration checks failed (ok=${ph_ok}, custom=${ph_custom_ok}, inline=${ph_inline_ok}, dotted=${ph_dotted_ok}, skip=${ph_check_skip_ok}, missing=${ph_missing_failed}, unset=${ph_unset_failed}, mlarr=${ph_mlarr_unset_failed})"
+  fi
+
+  # 7.12 probe tmux configuration and plugins: 正常配置・欠損検知・カスタム設定尊重・XDG 配置先・親 Git リポジトリ偽陽性防止
+  log_test "${suite}: probe tmux configuration and plugins verifies config, entrypoints, remotes, and XDG/custom path"
+  local p_tmux_script
+  p_tmux_script=$(limactl template yq "${REPO_ROOT}/coding-sandbox.yaml" '.probes[] | select(.description | test("tmux configuration and plugins")) | .script')
+
+  create_probe_plugin_repo() {
+    local target_dir="$1"
+    local pdir="$2"
+    mkdir -p "${target_dir}"
+    (
+      export GIT_CONFIG_GLOBAL=/dev/null
+      git -C "${target_dir}" init -q
+      git -C "${target_dir}" remote add origin "https://example.invalid/${pdir}.git"
+      printf 'ok\n' > "${target_dir}/README.md"
+      case "${pdir}" in
+        tpm)
+          mkdir -p "${target_dir}/bin"
+          printf '#!/usr/bin/env bash\nexit 0\n' > "${target_dir}/tpm"
+          printf '#!/usr/bin/env bash\nexit 0\n' > "${target_dir}/bin/install_plugins"
+          chmod +x "${target_dir}/tpm" "${target_dir}/bin/install_plugins"
+          git -C "${target_dir}" add README.md tpm bin/install_plugins
+          ;;
+        tmux-sensible)
+          printf '#!/usr/bin/env bash\nexit 0\n' > "${target_dir}/sensible.tmux"
+          chmod +x "${target_dir}/sensible.tmux"
+          git -C "${target_dir}" add README.md sensible.tmux
+          ;;
+        tmux)
+          printf '#!/usr/bin/env bash\nexit 0\n' > "${target_dir}/catppuccin.tmux"
+          chmod +x "${target_dir}/catppuccin.tmux"
+          git -C "${target_dir}" add README.md catppuccin.tmux
+          ;;
+        tmux-resurrect)
+          printf '#!/usr/bin/env bash\nexit 0\n' > "${target_dir}/resurrect.tmux"
+          chmod +x "${target_dir}/resurrect.tmux"
+          git -C "${target_dir}" add README.md resurrect.tmux
+          ;;
+        tmux-continuum)
+          printf '#!/usr/bin/env bash\nexit 0\n' > "${target_dir}/continuum.tmux"
+          chmod +x "${target_dir}/continuum.tmux"
+          git -C "${target_dir}" add README.md continuum.tmux
+          ;;
+      esac
+      git -C "${target_dir}" -c user.name=Test -c user.email=test@example.com commit -q -m "init"
+    )
+  }
+
+  local pt_home="${test_dir}/probe_tmux_home"
+  mkdir -p "${pt_home}/.tmux/plugins"
+  cat > "${pt_home}/.tmux.conf" << 'EOF'
+set -g @plugin 'tmux-plugins/tpm'
+set -g @plugin 'tmux-plugins/tmux-sensible'
+set -g @plugin 'catppuccin/tmux#v2.3.2'
+set -g @plugin 'tmux-plugins/tmux-resurrect'
+set -g @plugin 'tmux-plugins/tmux-continuum'
+EOF
+
+  local pdir
+  for pdir in tpm tmux-sensible tmux tmux-resurrect tmux-continuum; do
+    create_probe_plugin_repo "${pt_home}/.tmux/plugins/${pdir}" "${pdir}"
+  done
+
+  # 正常系: ~/.tmux.conf と 5 プラグインすべて有効
+  local pt_ok=0
+  (
+    export HOME="${pt_home}"
+    export GIT_CONFIG_GLOBAL=/dev/null
+    export PROBE_TIMEOUT=1
+    export PROBE_SLEEP=0
+    bash -c "${p_tmux_script}" >/dev/null 2>&1
+  ) && pt_ok=1
+
+  # エントリーポイント欠損時（.git と HEAD は残存）: sensible.tmux が無ければ失敗
+  rm -f "${pt_home}/.tmux/plugins/tmux-sensible/sensible.tmux"
+  local pt_missing_entry_failed=0 pt_missing_entry_stderr="${test_dir}/pt_missing_entry.stderr"
+  (
+    export HOME="${pt_home}"
+    export GIT_CONFIG_GLOBAL=/dev/null
+    export PROBE_TIMEOUT=0
+    export PROBE_SLEEP=0
+    bash -c "${p_tmux_script}" 2>"${pt_missing_entry_stderr}"
+  ) || pt_missing_entry_failed=1
+  printf '#!/usr/bin/env bash\nexit 0\n' > "${pt_home}/.tmux/plugins/tmux-sensible/sensible.tmux"
+  chmod +x "${pt_home}/.tmux/plugins/tmux-sensible/sensible.tmux"
+
+  # リモート未設定時（git remote が空）: tpm が失敗すること
+  GIT_CONFIG_GLOBAL=/dev/null git -C "${pt_home}/.tmux/plugins/tpm" remote remove origin
+  local pt_no_remote_failed=0 pt_no_remote_stderr="${test_dir}/pt_no_remote.stderr"
+  (
+    export HOME="${pt_home}"
+    export GIT_CONFIG_GLOBAL=/dev/null
+    export PROBE_TIMEOUT=0
+    export PROBE_SLEEP=0
+    bash -c "${p_tmux_script}" 2>"${pt_no_remote_stderr}"
+  ) || pt_no_remote_failed=1
+  GIT_CONFIG_GLOBAL=/dev/null git -C "${pt_home}/.tmux/plugins/tpm" remote add origin "https://example.invalid/tpm.git"
+
+  # プラグイン欠落時: catppuccin/tmux が無ければ失敗し理由を出力
+  rm -rf "${pt_home}/.tmux/plugins/tmux"
+  local pt_missing_plugin_failed=0 pt_missing_plugin_stderr="${test_dir}/pt_missing_plugin.stderr"
+  (
+    export HOME="${pt_home}"
+    export GIT_CONFIG_GLOBAL=/dev/null
+    export PROBE_TIMEOUT=0
+    export PROBE_SLEEP=0
+    bash -c "${p_tmux_script}" 2>"${pt_missing_plugin_stderr}"
+  ) || pt_missing_plugin_failed=1
+
+  # 親ディレクトリが Git リポジトリでも、非 Git の空プラグインディレクトリを誤って有効と判定しないこと
+  (
+    export GIT_CONFIG_GLOBAL=/dev/null
+    git -C "${pt_home}" init -q
+    git -C "${pt_home}" remote add origin "https://example.invalid/parent.git"
+    git -C "${pt_home}" add .tmux.conf
+    git -C "${pt_home}" -c user.name=Test -c user.email=test@example.com commit -q -m "parent"
+  )
+  mkdir -p "${pt_home}/.tmux/plugins/tmux"
+  local pt_nongit_failed=0 pt_nongit_stderr="${test_dir}/pt_nongit.stderr"
+  (
+    export HOME="${pt_home}"
+    export GIT_CONFIG_GLOBAL=/dev/null
+    export PROBE_TIMEOUT=0
+    export PROBE_SLEEP=0
+    bash -c "${p_tmux_script}" 2>"${pt_nongit_stderr}"
+  ) || pt_nongit_failed=1
+
+  # 利用者が独自設定に変更して @plugin を外した場合は通過すること
+  printf 'set -g mouse on\n' > "${pt_home}/.tmux.conf"
+  local pt_custom_ok=0
+  (
+    export HOME="${pt_home}"
+    export GIT_CONFIG_GLOBAL=/dev/null
+    export PROBE_TIMEOUT=1
+    export PROBE_SLEEP=0
+    bash -c "${p_tmux_script}" >/dev/null 2>&1
+  ) && pt_custom_ok=1
+
+  # 設定ファイル不在で失敗し理由出力
+  rm -f "${pt_home}/.tmux.conf"
+  local pt_missing_conf_failed=0 pt_missing_conf_stderr="${test_dir}/pt_missing_conf.stderr"
+  (
+    export HOME="${pt_home}"
+    export GIT_CONFIG_GLOBAL=/dev/null
+    export PROBE_TIMEOUT=0
+    export PROBE_SLEEP=0
+    bash -c "${p_tmux_script}" 2>"${pt_missing_conf_stderr}"
+  ) || pt_missing_conf_failed=1
+
+  # XDG 設定ファイル（~/.config/tmux/tmux.conf）で @plugin 宣言がある場合、~/.tmux/plugins ではなく ~/.config/tmux/plugins を参照すること
+  mkdir -p "${pt_home}/.config/tmux"
+  printf "set -g @plugin 'tmux-plugins/tpm'\n" > "${pt_home}/.config/tmux/tmux.conf"
+  local pt_xdg_missing_failed=0 pt_xdg_missing_stderr="${test_dir}/pt_xdg_missing.stderr"
+  (
+    export HOME="${pt_home}"
+    export GIT_CONFIG_GLOBAL=/dev/null
+    export PROBE_TIMEOUT=0
+    export PROBE_SLEEP=0
+    bash -c "${p_tmux_script}" 2>"${pt_xdg_missing_stderr}"
+  ) || pt_xdg_missing_failed=1
+
+  create_probe_plugin_repo "${pt_home}/.config/tmux/plugins/tpm" "tpm"
+  local pt_xdg_ok=0
+  (
+    export HOME="${pt_home}"
+    export GIT_CONFIG_GLOBAL=/dev/null
+    export PROBE_TIMEOUT=1
+    export PROBE_SLEEP=0
+    bash -c "${p_tmux_script}" >/dev/null 2>&1
+  ) && pt_xdg_ok=1
+
+  # tmux.conf 内で set-environment -g TMUX_PLUGIN_MANAGER_PATH を指定している場合はそのパスを検証すること
+  cat > "${pt_home}/.config/tmux/tmux.conf" << 'EOF'
+set-environment -g TMUX_PLUGIN_MANAGER_PATH '$HOME/custom-probe-plugins/'
+set -g @plugin 'tmux-plugins/tpm'
+EOF
+  local pt_custom_path_missing_failed=0 pt_custom_path_missing_stderr="${test_dir}/pt_custom_path_missing.stderr"
+  (
+    export HOME="${pt_home}"
+    export GIT_CONFIG_GLOBAL=/dev/null
+    export PROBE_TIMEOUT=0
+    export PROBE_SLEEP=0
+    bash -c "${p_tmux_script}" 2>"${pt_custom_path_missing_stderr}"
+  ) || pt_custom_path_missing_failed=1
+
+  create_probe_plugin_repo "${pt_home}/custom-probe-plugins/tpm" "tpm"
+  local pt_custom_path_ok=0
+  (
+    export HOME="${pt_home}"
+    export GIT_CONFIG_GLOBAL=/dev/null
+    export PROBE_TIMEOUT=1
+    export PROBE_SLEEP=0
+    bash -c "${p_tmux_script}" >/dev/null 2>&1
+  ) && pt_custom_path_ok=1
+
+  # $HOME 以外の変数を含む TMUX_PLUGIN_MANAGER_PATH の場合は警告を出してスキップ（通過）すること
+  cat > "${pt_home}/.config/tmux/tmux.conf" << 'EOF'
+set-environment -g TMUX_PLUGIN_MANAGER_PATH "$XDG_DATA_HOME/tmux/plugins"
+set -g @plugin 'tmux-plugins/tpm'
+EOF
+  local pt_unsup_path_ok=0 pt_unsup_path_stderr="${test_dir}/pt_unsup_path.stderr"
+  (
+    export HOME="${pt_home}"
+    export GIT_CONFIG_GLOBAL=/dev/null
+    export PROBE_TIMEOUT=1
+    export PROBE_SLEEP=0
+    bash -c "${p_tmux_script}" 2>"${pt_unsup_path_stderr}"
+  ) && pt_unsup_path_ok=1
+
+  # ~/.tmux.conf がディレクトリ（非通常ファイル）の場合も provision/tmux.sh と揃えて警告出力のうえ通過すること
+  rm -rf "${pt_home}/.config/tmux"
+  mkdir -p "${pt_home}/.tmux.conf"
+  local pt_dir_conf_ok=0 pt_dir_conf_stderr="${test_dir}/pt_dir_conf.stderr"
+  (
+    export HOME="${pt_home}"
+    export GIT_CONFIG_GLOBAL=/dev/null
+    export PROBE_TIMEOUT=1
+    export PROBE_SLEEP=0
+    bash -c "${p_tmux_script}" 2>"${pt_dir_conf_stderr}"
+  ) && pt_dir_conf_ok=1
+
+  if [ "${pt_ok}" -eq 1 ] && \
+     [ "${pt_missing_entry_failed}" -eq 1 ] && grep -q "plugin 'tmux-plugins/tmux-sensible'" "${pt_missing_entry_stderr}" && \
+     [ "${pt_no_remote_failed}" -eq 1 ] && grep -q "plugin 'tmux-plugins/tpm'" "${pt_no_remote_stderr}" && \
+     [ "${pt_missing_plugin_failed}" -eq 1 ] && grep -q "plugin 'catppuccin/tmux'" "${pt_missing_plugin_stderr}" && \
+     [ "${pt_nongit_failed}" -eq 1 ] && grep -q "plugin 'catppuccin/tmux'" "${pt_nongit_stderr}" && \
+     [ "${pt_custom_ok}" -eq 1 ] && \
+     [ "${pt_missing_conf_failed}" -eq 1 ] && grep -q "not found" "${pt_missing_conf_stderr}" && \
+     [ "${pt_xdg_missing_failed}" -eq 1 ] && grep -q ".config/tmux/plugins/tpm" "${pt_xdg_missing_stderr}" && \
+     [ "${pt_xdg_ok}" -eq 1 ] && \
+     [ "${pt_custom_path_missing_failed}" -eq 1 ] && grep -q "custom-probe-plugins/tpm" "${pt_custom_path_missing_stderr}" && \
+     [ "${pt_custom_path_ok}" -eq 1 ] && \
+     [ "${pt_unsup_path_ok}" -eq 1 ] && grep -q "unsupported TMUX_PLUGIN_MANAGER_PATH" "${pt_unsup_path_stderr}" && grep -q "skipping probe check to preserve user config" "${pt_unsup_path_stderr}" && \
+     [ "${pt_dir_conf_ok}" -eq 1 ] && grep -q "is not a regular file; skipping probe check to preserve user config" "${pt_dir_conf_stderr}"; then
+    log_pass "${suite}: probe tmux configuration and plugins verifies config, entrypoints, remotes, and XDG/custom path"
+  else
+    log_fail "${suite}: probe tmux configuration checks failed (ok=${pt_ok}, entry=${pt_missing_entry_failed}, remote=${pt_no_remote_failed}, missing_plugin=${pt_missing_plugin_failed}, nongit=${pt_nongit_failed}, custom=${pt_custom_ok}, missing_conf=${pt_missing_conf_failed}, xdg_miss=${pt_xdg_missing_failed}, xdg_ok=${pt_xdg_ok}, cpath_miss=${pt_custom_path_missing_failed}, cpath_ok=${pt_custom_path_ok}, unsup=${pt_unsup_path_ok}, dir_conf=${pt_dir_conf_ok})"
   fi
 }

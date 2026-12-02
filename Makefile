@@ -4,6 +4,7 @@
 #   $ make shell    # シェルに入る（停止していれば起動する）
 #   $ make herdr    # herdr のセッションに入る（停止していれば起動する）
 #   $ make herdr-remote  # ホストの herdr から VM のセッションにリモート接続する
+#   $ make tmux     # tmux のセッションに入る（停止していれば起動する）
 #   $ make ssh-config    # SSH 接続設定（VS Code / Cursor Remote - SSH 用）を表示する
 #   $ make forward PORT=3000  # VM のポートをホストの 127.0.0.1 に転送する
 #   $ make terminfo # ホストの terminfo を VM にコピーする
@@ -32,6 +33,9 @@ HOST_PORT :=
 # make terminfo で VM にコピーする terminfo の名前。既定はホストの $TERM（例: xterm-ghostty）
 TERM_NAME := $(TERM)
 
+# make tmux で接続・作成するセッション名。空なら既存セッションに attach し、無ければ main を作成する
+SESSION :=
+
 # make backup-auth / make restore-auth で認証情報・署名鍵を退避するホスト側のディレクトリ。
 # 空なら既定値（~/.local/share/lima-coding-sandbox/auth-backup/$(NAME)）を使う
 AUTH_BACKUP_DIR :=
@@ -47,12 +51,12 @@ endif
 
 # scripts/*.sh に渡す設定値。
 # 優先順位: コマンドライン > $(ENV_FILE) > 既定値（Git の設定が空のときは scripts/create.sh でホストの git config --global から補う）
-export NAME TEMPLATE CPUS MEMORY DISK TIMEOUT PORT HOST_PORT TERM_NAME AUTH_BACKUP_DIR YES
+export NAME TEMPLATE CPUS MEMORY DISK TIMEOUT PORT HOST_PORT TERM_NAME SESSION AUTH_BACKUP_DIR YES
 export GIT_USER_NAME GIT_USER_EMAIL BLOCK_HOST_LOOPBACK AGENT_INSTRUCTIONS COPILOT_VERSION MISE_VERSION
 
 .NOTPARALLEL:
 .DEFAULT_GOAL := help
-.PHONY: help create start shell herdr herdr-remote ssh-config forward _check-terminfo terminfo backup-auth _check-restore-auth restore-auth update versions stop restart status delete recreate pubkey _check-register-key register-key logs lint test
+.PHONY: help create start shell herdr herdr-remote _check-tmux tmux ssh-config forward _check-terminfo terminfo backup-auth _check-restore-auth restore-auth update versions stop restart status delete recreate pubkey _check-register-key register-key logs lint test
 
 help: ## ターゲットの一覧を表示する
 	@grep -E '^[a-z-]+:.*## ' $(firstword $(MAKEFILE_LIST)) | awk -F ':.*## ' '{ printf "  make %-12s %s\n", $$1, $$2 }'
@@ -72,6 +76,13 @@ herdr: start ## herdr のセッションに入る（無ければ作る。停止�
 
 herdr-remote: start ## ホストの herdr から VM のセッションにリモート接続する（停止していれば起動する）
 	@./scripts/herdr-remote.sh
+
+# tmux の前提条件。起動処理に入る前に SESSION 名の形式を検証する
+_check-tmux:
+	@./scripts/tmux.sh --check
+
+tmux: _check-tmux start ## tmux のセッションに入る（無ければ作る。SESSION=<名前> で指定可。停止していれば起動する）
+	@./scripts/tmux.sh
 
 ssh-config: ## SSH 接続設定（~/.ssh/config 用の Include と ssh.config の内容）を表示する（起動中のみ）
 	@./scripts/ssh-config.sh

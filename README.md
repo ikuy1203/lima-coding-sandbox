@@ -30,6 +30,7 @@
 | 音声（alsa-utils, mpg123） | Ubuntu のリポジトリ（apt） | `provision/apt-packages.sh`（インストール）、`provision/audio.sh`（udev ルール設定）（root） | apt パッケージ、`/etc/udev/rules.d/70-lima-coding-sandbox-sound.rules` |
 | Git 設定・コミット署名 | - | `provision/git-config.sh` | `~/.ssh/id_ed25519_signing`、`~/.gitconfig`（[後述](#git-のコミット署名)） |
 | herdr | [Install](https://herdr.dev/docs/install/) | `provision/herdr.sh` | `~/.local/bin/herdr`、`~/.config/herdr/config.toml`（ペインでログインシェルを起動する設定。[後述](#herdr)） |
+| tmux 設定・プラグイン | [Tmux Plugin Manager](https://github.com/tmux-plugins/tpm) | `provision/tmux.sh` | `~/.tmux.conf`、`~/.tmux/plugins/`（[後述](#tmux)） |
 | Antigravity CLI | [Installation and auth](https://antigravity.google/docs/cli/install) | `provision/antigravity-cli.sh` | `~/.local/bin/agy` |
 | GitHub Copilot CLI | [Installing GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli)（install スクリプト） | `provision/copilot-cli.sh` | `~/.local/bin/copilot` |
 | mise | [Installing mise](https://mise.jdx.dev/installing-mise.html)（`https://mise.run`） | `provision/mise.sh` | `~/.local/bin/mise`、`~/.profile`（shims を PATH に追加する行を追記。[後述](#mise)） |
@@ -58,6 +59,7 @@
 | ripgrep、fd-find、unzip、zip、tree | `rg`、`fd`（`fdfind`）、`unzip`、`zip`、`tree` |
 | shellcheck | `shellcheck` |
 | nftables | `nft` |
+| tmux | `tmux` |
 | python3-venv、python3-pip、pipx | `python3 -m venv`、`pip3`、`pipx` |
 | nodejs、npm | `node`、`npm`、`npx` |
 
@@ -101,6 +103,7 @@ macOS 26.7.1（Apple M2）、Lima 2.2.0、Ubuntu 26.04 LTS（カーネル 7.0）
 │   ├── audio.sh               # mode: system  音声（サウンドデバイスのパーミッション）
 │   ├── git-config.sh          # mode: user    Git のユーザ設定とコミット署名
 │   ├── herdr.sh               # mode: user
+│   ├── tmux.sh                # mode: user    tmux の設定と TPM プラグイン導入
 │   ├── antigravity-cli.sh     # mode: user
 │   ├── copilot-cli.sh         # mode: user
 │   ├── mise.sh                # mode: user
@@ -114,6 +117,7 @@ macOS 26.7.1（Apple M2）、Lima 2.2.0、Ubuntu 26.04 LTS（カーネル 7.0）
 │   ├── stop.sh                # make stop（インスタンス停止）
 │   ├── delete.sh              # make delete（確認付きインスタンス削除）
 │   ├── herdr-remote.sh        # make herdr-remote（ホストの herdr から VM へリモート接続）
+│   ├── tmux.sh                # make tmux（VM 内の tmux セッションへ接続・作成）
 │   ├── ssh-config.sh          # make ssh-config（SSH 接続設定と ~/.ssh/config 用 Include の表示）
 │   ├── forward.sh             # make forward（VM のポートをホストへ SSH 転送）
 │   ├── terminfo.sh            # make terminfo（ホストの terminfo を検証して VM へコピー）
@@ -158,6 +162,7 @@ make stop     # 停止
 | `make shell` | シェルに入る（停止していれば先に起動する） |
 | `make herdr` | herdr のセッションに入る（無ければ作る。停止していれば先に起動する） |
 | `make herdr-remote` | ホストの herdr から VM のセッションにリモート接続する（停止していれば先に起動する。[後述](#herdr)） |
+| `make tmux` | tmux のセッションに入る（既存セッションがあれば接続し、無ければ `main` を作成する。`SESSION=<名前>` でセッション名を指定可。停止していれば先に起動する。[後述](#tmux)） |
 | `make ssh-config` | 起動中の VM の SSH 接続設定（`~/.ssh/config` に追加する `Include` 行と `~/.lima/<NAME>/ssh.config` の内容）を表示する（[後述](#vs-code--cursor-から接続するremote---ssh)） |
 | `make forward` | VM のポートをホストの `127.0.0.1` に転送する（`PORT=<VMのポート>` が必須。`HOST_PORT=<ホスト側ポート>` で変えられる。Ctrl-C で終了。[後述](#ネットワーク)） |
 | `make terminfo` | ホストの terminfo を VM にコピーする（既定はホストの `$TERM`。`TERM_NAME=<名前>` で変えられる。停止していれば先に起動する。[後述](#シェルに入る)） |
@@ -425,6 +430,35 @@ herdr integration install copilot
 herdr integration install antigravity-cli
 ```
 
+## tmux
+
+ホストから VM 内の tmux セッションに接続します（VM が停止していれば先に起動します）。`~/.ssh/config` の事前設定は不要です。
+
+```sh
+make tmux                  # 既存セッションがあれば直近のセッションに attach、無ければ main を新規作成
+make tmux SESSION=work     # work セッションに attach（無ければ新規作成）
+```
+
+`limactl shell` 経由でログインシェルから起動するため、Ghostty などで `make terminfo` を未実行のままでも `/etc/profile.d/terminfo-fallback.sh` が適用され、そのまま利用できます。
+
+### 初期設定（`~/.tmux.conf`）と導入済みプラグイン
+
+`provision/tmux.sh` により、初回起動時に `~/.tmux.conf` と TPM（Tmux Plugin Manager）および以下のプラグインを `~/.tmux/plugins/` へ事前導入します。
+
+- **プラグイン**: `tmux-plugins/tpm`、`tmux-plugins/tmux-sensible`、`catppuccin/tmux#v2.3.2`（Mocha / rounded スタイル）、`tmux-plugins/tmux-resurrect`、`tmux-plugins/tmux-continuum`（`@continuum-restore "on"`）
+- **ステータスバー**: 右側にアプリケーション名・セッション名・VM のホスト名（`@catppuccin_status_host`）・稼働時間を表示し、ホスト側のセッションと一目で区別できるようにしています
+- **端末・クリップボード・ベル通知**: `default-terminal "tmux-256color"`、TrueColor・ハイパーリンク・OSC 52 クリップボード連携（`set-clipboard on`）、ベル通知の全ウィンドウ有効化（`bell-action any` / `visual-bell off`）を設定しています
+- **主なキーバインド**（プレフィックスキーは既定の `Ctrl+b`）:
+  - ウィンドウ・ペイン番号は 1 始まり、マウス操作有効（`mouse on`）
+  - `Prefix + \` で左右分割、`Prefix + -` で上下分割、`Prefix + c` で新規ウィンドウ（いずれもカレントディレクトリを引き継ぐ）
+  - `Prefix + h / j / k / l` でペイン移動、`Prefix + H / J / K / L` で連続リサイズ、`Prefix + Tab` で直前のウィンドウへ移動
+  - コピーモードは Vi キーバインド（`v` で選択開始、`y` でコピーして終了。OSC 52 経由でホスト側のクリップボードへコピー可能）
+  - `Prefix + r` で `~/.tmux.conf` を再読み込み
+
+> [!NOTE]
+> - 既に VM 内に `~/.tmux.conf`（シンボリックリンクを含む）または `${XDG_CONFIG_HOME:-~/.config}/tmux/tmux.conf` が存在する場合は上書きせず保護します。なお、設定ファイル内で `set-environment -g TMUX_PLUGIN_MANAGER_PATH` を指定している場合はそのパスに（`~` / `$HOME` / 非単一引用の `${HOME}` 以外の変数や相対パスが指定されている場合は誤配置を防ぐため警告を出してスキップ）、`${XDG_CONFIG_HOME:-~/.config}/tmux/tmux.conf` を使用している場合は `${XDG_CONFIG_HOME:-~/.config}/tmux/plugins/` に、それぞれ TPM の仕様に合わせてプラグインを配置します（`~/.tmux.conf` と XDG 設定の両方が同時に存在する場合は TPM の仕様に合わせて XDG 側のみを解析対象とするため、どちらか一方のみを使用してください）。
+> - 設定ファイル内で宣言されている管理対象プラグインのみを導入するため、後から `~/.tmux.conf` を編集して不要なプラグイン行を削除しても、VM の再起動時に復活しません。
+
 ## エージェント向けの指示ファイル
 
 コーディングエージェント（GitHub Copilot CLI や Antigravity CLI 等）はサンドボックスリポジトリ自体の README を読まないため、ホストディレクトリがマウントされていないことや、Docker ラッパーの制約、mise shims の仕様、ポート自動転送が無効であることなどの前提を知らないまま作業してエラーや手戻りを起こすことがあります。
@@ -586,6 +620,7 @@ VM 内で個別に更新する場合は、以下のコマンドを実行しま�
 | GitHub Copilot CLI | `copilot update` |
 | mise | `mise self-update` |
 | 基本的なツール・GitHub CLI・Docker Engine（apt パッケージ） | `sudo apt-get update && sudo apt-get upgrade` |
+| tmux プラグイン（TPM） | tmux 内で `Prefix + U`（※タグ固定の `catppuccin/tmux#v2.3.2` は除く） |
 
 ## トラブルシューティング
 

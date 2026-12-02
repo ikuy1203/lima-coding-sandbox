@@ -14,10 +14,11 @@ cd "${REPO_ROOT}"
 PASS_COUNT=0
 FAIL_COUNT=0
 
-# ホストの Git 設定・実行時環境変数との完全な隔離
+# ホストの Git 設定・tmux (TPM) 環境・実行時環境変数との完全な隔離
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_SYSTEM=/dev/null
-unset GIT_CONFIG_GLOBAL XDG_CONFIG_HOME GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_DIR GIT_WORK_TREE
+unset GIT_CONFIG_GLOBAL XDG_CONFIG_HOME GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_DIR GIT_WORK_TREE \
+  TMUX_PLUGIN_MANAGER_PATH TMUX_GIT_BASE_URL TMUX_HOME_CONF TMUX_XDG_CONF
 
 # 全テスト用の一時ディレクトリ（異常終了時も含め EXIT trap で確実に削除）
 MASTER_TEST_DIR=$(mktemp -d)
@@ -434,6 +435,8 @@ source "${REPO_ROOT}/scripts/tests/git-config.sh"
 source "${REPO_ROOT}/scripts/tests/agent-instructions.sh"
 # shellcheck source=scripts/tests/cli-provisioning.sh
 source "${REPO_ROOT}/scripts/tests/cli-provisioning.sh"
+# shellcheck source=scripts/tests/tmux.sh
+source "${REPO_ROOT}/scripts/tests/tmux.sh"
 # shellcheck source=scripts/tests/makefile-create-and-start.sh
 source "${REPO_ROOT}/scripts/tests/makefile-create-and-start.sh"
 # shellcheck source=scripts/tests/lib-functions.sh
@@ -472,6 +475,7 @@ ALL_SUITES=(
   git_config
   agent_instructions
   cli_provisioning
+  tmux_provisioning
   makefile_logic
   apt_key_provisioning
   gh_and_apt_packages
@@ -483,6 +487,7 @@ SELECTABLE_SUITES=(
   git_config
   agent_instructions
   cli_provisioning
+  tmux_provisioning
   makefile_logic
   makefile_create_and_start
   lib_functions
@@ -565,6 +570,7 @@ run_suite() {
     git_config) test_git_config ;;
     agent_instructions) test_agent_instructions ;;
     cli_provisioning) test_cli_provisioning ;;
+    tmux_provisioning) test_tmux_provisioning ;;
     makefile_logic) test_makefile_logic ;;
     makefile_create_and_start) test_makefile_create_and_start ;;
     lib_functions) test_lib_functions ;;
