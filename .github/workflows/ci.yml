@@ -169,6 +169,12 @@ jobs:
             grep -Fq "set -g bell-action any" "$HOME/.tmux.conf"
             grep -Fq "set -g visual-bell off" "$HOME/.tmux.conf"
             grep -Fq "@catppuccin_status_host" "$HOME/.tmux.conf"
+            grep -Fxq "bind '\''\\'\'' split-window -h -c \"#{pane_current_path}\"" "$HOME/.tmux.conf"
+            tmux_dir=$(mktemp -d)
+            trap '\''tmux -S "${tmux_dir}/sock" kill-server 2>/dev/null || true; rm -rf "${tmux_dir}"'\'' EXIT
+            tmux_keys=$(unset TMUX; tmux -S "${tmux_dir}/sock" -f "$HOME/.tmux.conf" new-session -d -s ci_verify \; list-keys -T prefix)
+            tmux -S "${tmux_dir}/sock" kill-server || true
+            printf "%s\n" "${tmux_keys}" | grep -F '\''split-window -h -c "#{pane_current_path}"'\'' | grep -Eq '\''bind-key[[:space:]]+-T prefix \\\\[[:space:]]+'\''
             for p in tpm tmux-sensible tmux tmux-resurrect tmux-continuum; do
               test -d "$HOME/.tmux/plugins/$p/.git"
               git -C "$HOME/.tmux/plugins/$p" rev-parse --verify HEAD >/dev/null

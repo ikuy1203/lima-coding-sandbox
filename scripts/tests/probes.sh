@@ -624,14 +624,51 @@ EOF
     bash -c "${p_herdr_script}" 2>"${ph_mlarr_unset_stderr}"
   ) || ph_mlarr_unset_failed=1
 
+  cat > "${ph_home}/.config/herdr/config.toml" << 'EOF'
+[ui]
+dq_with_bs = "C:\\" # """ should stay comment
+dq_with_esc = "has \" and '''"
+ml_with_esc = """
+keep = \"""
+[terminal]
+shell_mode = "non_login"
+"""
+EOF
+  local ph_mlstr_esc_failed=0 ph_mlstr_esc_stderr="${test_dir}/ph_mlstr_esc.stderr"
+  (
+    export PATH="${fake_bin}:${PATH}"
+    export HOME="${ph_home}"
+    export PROBE_TIMEOUT=0
+    export PROBE_SLEEP=0
+    bash -c "${p_herdr_script}" 2>"${ph_mlstr_esc_stderr}"
+  ) || ph_mlstr_esc_failed=1
+
+  cat > "${ph_home}/.config/herdr/config.toml" << 'EOF'
+[ui]
+dq_with_esc = "has \" and '''"
+
+[terminal]
+shell_mode = "login"
+EOF
+  local ph_dq_esc_ok=0
+  (
+    export PATH="${fake_bin}:${PATH}"
+    export HOME="${ph_home}"
+    export PROBE_TIMEOUT=1
+    export PROBE_SLEEP=0
+    bash -c "${p_herdr_script}" >/dev/null 2>&1
+  ) && ph_dq_esc_ok=1
+
   if [ "${ph_ok}" -eq 1 ] && [ "${ph_custom_ok}" -eq 1 ] && [ "${ph_inline_ok}" -eq 1 ] && [ "${ph_dotted_ok}" -eq 1 ] && \
      [ "${ph_check_skip_ok}" -eq 1 ] && grep -q "skipping probe check to preserve user config" "${ph_check_skip_stderr}" && \
      [ "${ph_missing_failed}" -eq 1 ] && grep -q "not found or empty" "${ph_missing_stderr}" && \
      [ "${ph_unset_failed}" -eq 1 ] && grep -q "shell_mode is not configured" "${ph_unset_stderr}" && \
-     [ "${ph_mlarr_unset_failed}" -eq 1 ] && grep -q "shell_mode is not configured" "${ph_mlarr_unset_stderr}"; then
+     [ "${ph_mlarr_unset_failed}" -eq 1 ] && grep -q "shell_mode is not configured" "${ph_mlarr_unset_stderr}" && \
+     [ "${ph_mlstr_esc_failed}" -eq 1 ] && grep -q "shell_mode is not configured" "${ph_mlstr_esc_stderr}" && \
+     [ "${ph_dq_esc_ok}" -eq 1 ]; then
     log_pass "${suite}: probe herdr login shell configuration verifies config.toml and reports causes"
   else
-    log_fail "${suite}: probe herdr login shell configuration checks failed (ok=${ph_ok}, custom=${ph_custom_ok}, inline=${ph_inline_ok}, dotted=${ph_dotted_ok}, skip=${ph_check_skip_ok}, missing=${ph_missing_failed}, unset=${ph_unset_failed}, mlarr=${ph_mlarr_unset_failed})"
+    log_fail "${suite}: probe herdr login shell configuration checks failed (ok=${ph_ok}, custom=${ph_custom_ok}, inline=${ph_inline_ok}, dotted=${ph_dotted_ok}, skip=${ph_check_skip_ok}, missing=${ph_missing_failed}, unset=${ph_unset_failed}, mlarr=${ph_mlarr_unset_failed}, mlstr_esc=${ph_mlstr_esc_failed}, dq_esc_ok=${ph_dq_esc_ok})"
   fi
 
   # 7.12 probe tmux configuration and plugins: 正常配置・欠損検知・カスタム設定尊重・XDG 配置先・親 Git リポジトリ偽陽性防止

@@ -284,7 +284,7 @@ set -g renumber-windows on
 
 # 新規ウィンドウ・ペイン分割でカレントディレクトリを引き継ぐ（\ で左右、- で上下）
 bind c new-window -c "#{pane_current_path}"
-bind \\ split-window -h -c "#{pane_current_path}"
+bind '\' split-window -h -c "#{pane_current_path}"
 bind - split-window -v -c "#{pane_current_path}"
 unbind '"'
 unbind %
