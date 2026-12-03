@@ -640,7 +640,7 @@ VM 内で個別に更新する場合は、以下のコマンドを実行しま�
 
 ### 静的検査とローカル回帰テスト
 
-`scripts/lint.sh` で、テンプレートの検証（`limactl validate`）、スクリプト（`provision/*.sh`、`scripts/*.sh`、`scripts/tests/*.sh`、`.github/actions/*/*.sh`）およびテンプレートに書いた probes の `shellcheck`、ならびにドキュメント・設定・重複関数・GitHub Actions ワークフローの整合性検査を実行します（shellcheck は `brew install shellcheck` でインストールする）。
+`scripts/lint.sh` で、テンプレートの検証（`limactl validate`）、スクリプト（`provision/*.sh`、`scripts/*.sh`、`scripts/tests/*.sh`、`.github/actions/*/*.sh`）およびテンプレートに書いた probes の `shellcheck`、ならびにドキュメント・設定・重複関数・`provision/*.sh` の Lima 埋め込み前後の一致（および二重アンエスケープを起こす `\\` の禁止）・GitHub Actions ワークフローの整合性検査を実行します（shellcheck は `brew install shellcheck` でインストールする）。
 
 ```sh
 make lint    # または ./scripts/lint.sh

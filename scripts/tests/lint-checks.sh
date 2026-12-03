@@ -24,9 +24,107 @@ if [ -n "${STUB_LIMACTL_ENV_LOG:-}" ]; then
     printf 'LIMA_HOME=%s (dir_exists=0)\n' "${LIMA_HOME:-}" >> "${STUB_LIMACTL_ENV_LOG}"
   fi
 fi
-case "$*" in
-  *".probes | length"*)
-    echo "${STUB_LIMACTL_PROBE_COUNT:-0}"
+case "${1:-}:${2:-}" in
+  "template:copy")
+    shift 2
+    embed=0
+    src=""
+    dst=""
+    for a in "$@"; do
+      case "${a}" in
+        --embed|--embed-all) embed=1 ;;
+        *)
+          if [ -z "${src}" ]; then
+            src="${a}"
+          else
+            dst="${a}"
+          fi
+          ;;
+      esac
+    done
+    if [ "${STUB_LIMACTL_EMBED_FAIL:-0}" = "1" ]; then
+      exit 1
+    fi
+    if [ "${embed}" -eq 1 ] && [ -n "${src}" ] && [ -n "${dst}" ] && [ "${dst}" != "-" ]; then
+      cp "${src}" "${dst}"
+    fi
+    ;;
+  "template:yq")
+    tmpl_file="${3:-}"
+    expr="${4:-}"
+    case "${expr}" in
+      ".probes | length")
+        echo "${STUB_LIMACTL_PROBE_COUNT:-0}"
+        ;;
+      ".provision | length")
+        if [ -n "${STUB_LIMACTL_EMBED_PROVISION_COUNT+x}" ]; then
+          echo "${STUB_LIMACTL_EMBED_PROVISION_COUNT}"
+        else
+          awk '
+            /^provision:/ { in_prov = 1; n = 0; item_ind = -1; next }
+            in_prov && /^[a-zA-Z]/ { in_prov = 0 }
+            in_prov {
+              raw = $0
+              sub(/#.*$/, "", raw)
+              if (raw ~ /^[ \t]*$/) next
+              if (match(raw, /^[ \t]*-([ \t]|$)/)) {
+                match(raw, /^[ \t]*/)
+                cur_ind = RLENGTH
+                if (item_ind < 0 || cur_ind <= item_ind) {
+                  item_ind = cur_ind
+                  n++
+                }
+              }
+            }
+            END { print n + 0 }
+          ' "${tmpl_file}"
+        fi
+        ;;
+      .provision\[*\].script)
+        idx="${expr#.provision[}"
+        idx="${idx%].script}"
+        prov_file=$(
+          awk -v target="${idx}" '
+            /^provision:/ { in_prov = 1; idx = -1; item_ind = -1; next }
+            in_prov && /^[a-zA-Z]/ { in_prov = 0 }
+            in_prov {
+              raw = $0
+              sub(/#.*$/, "", raw)
+              if (raw ~ /^[ \t]*$/) next
+              if (match(raw, /^[ \t]*-([ \t]|$)/)) {
+                match(raw, /^[ \t]*/)
+                cur_ind = RLENGTH
+                if (item_ind < 0 || cur_ind <= item_ind) {
+                  item_ind = cur_ind
+                  idx++
+                  sub(/^[ \t]*-[ \t]*/, "", raw)
+                } else {
+                  sub(/^[ \t]+/, "", raw)
+                }
+              } else {
+                sub(/^[ \t]+/, "", raw)
+              }
+              if (idx == target && raw ~ /^file:[ \t]*/) {
+                sub(/^file:[ \t]*/, "", raw)
+                gsub(/^["'\'']|["'\'']$/, "", raw)
+                sub(/[ \t]+$/, "", raw)
+                print raw
+                exit
+              }
+            }
+          ' "${tmpl_file}"
+        )
+        if [ -n "${prov_file}" ] && [ -f "${prov_file}" ]; then
+          if [ -n "${STUB_LIMACTL_CORRUPT_EMBED_FILE:-}" ] && [ "${prov_file}" = "${STUB_LIMACTL_CORRUPT_EMBED_FILE}" ]; then
+            sed '1s/.*/# corrupted during embed/' "${prov_file}"
+            printf '\n'
+          else
+            cat "${prov_file}"
+            printf '\n'
+          fi
+        fi
+        ;;
+    esac
     ;;
 esac
 exit 0
@@ -770,5 +868,71 @@ EOF
     log_pass "${suite}: ci.yml change detection pattern matches exact files and directory prefixes only"
   else
     log_fail "${suite}: ci.yml change detection pattern mismatch (pattern=${ci_pattern}, pat_ok=${pat_ok})"
+  fi
+
+  # 8.9 provision/*.sh の \\ 禁止検査（単一 \( は許容）と Lima 埋め込み往復一致検査
+  log_test "${suite}: detects double backslashes in provision scripts (allowing single \\() and Lima embed mismatches"
+  local repo_embed="${test_dir}/repo_embed"
+
+  # 8.9a \\ 混入（bind \\ など）の静的検知
+  setup_repo_copy "${repo_embed}"
+  awk '{ sub(/bind \047\\\047/, "bind \\\\"); print }' "${repo_embed}/provision/tmux.sh" > "${repo_embed}/provision/tmux.sh.tmp"
+  mv "${repo_embed}/provision/tmux.sh.tmp" "${repo_embed}/provision/tmux.sh"
+  local embed_bs_err="${test_dir}/embed_bs.stderr"
+  local embed_bs_failed=0
+  LINT_REPO_ROOT="${repo_embed}" PATH="${fake_bin}:${PATH}" bash "${REPO_ROOT}/scripts/lint.sh" 2>"${embed_bs_err}" || embed_bs_failed=1
+
+  # 8.9b 正当な単一 \( （例: find . \( ... \)）は誤検知せず通過すること
+  setup_repo_copy "${repo_embed}"
+  printf '# find . \\( -name a -o -name b \\)\n' >> "${repo_embed}/provision/herdr.sh"
+  local embed_single_paren_rc=0
+  LINT_REPO_ROOT="${repo_embed}" PATH="${fake_bin}:${PATH}" bash "${REPO_ROOT}/scripts/lint.sh" >/dev/null 2>&1 || embed_single_paren_rc=$?
+
+  # 8.9c 埋め込み後の不一致と diff -u 出力（スタブ limactl で改変注入）
+  setup_repo_copy "${repo_embed}"
+  local embed_diff_err="${test_dir}/embed_diff.stderr"
+  local embed_diff_failed=0
+  STUB_LIMACTL_CORRUPT_EMBED_FILE="provision/tmux.sh" LINT_REPO_ROOT="${repo_embed}" PATH="${fake_bin}:${PATH}" bash "${REPO_ROOT}/scripts/lint.sh" 2>"${embed_diff_err}" || embed_diff_failed=1
+
+  # 8.9d limactl template copy --embed 失敗時と .provision | length 不足時の検知
+  local embed_cmd_err="${test_dir}/embed_cmd.stderr"
+  local embed_cmd_failed=0
+  STUB_LIMACTL_EMBED_FAIL=1 LINT_REPO_ROOT="${repo_embed}" PATH="${fake_bin}:${PATH}" bash "${REPO_ROOT}/scripts/lint.sh" 2>"${embed_cmd_err}" || embed_cmd_failed=1
+
+  local embed_len_err="${test_dir}/embed_len.stderr"
+  local embed_len_failed=0
+  STUB_LIMACTL_EMBED_PROVISION_COUNT=1 LINT_REPO_ROOT="${repo_embed}" PATH="${fake_bin}:${PATH}" bash "${REPO_ROOT}/scripts/lint.sh" 2>"${embed_len_err}" || embed_len_failed=1
+
+  # 8.9e 実 limactl が利用可能な環境では、bind \\ を戻した際にエラー検出されること
+  # （将来 Lima 側で二重アンエスケープが修正された版でも CI latest が落ちないよう、埋め込み不一致が出た場合のみ diff 形式を検証する）
+  local real_embed_ok=1
+  if command -v limactl >/dev/null 2>&1 && command -v shellcheck >/dev/null 2>&1; then
+    setup_repo_copy "${repo_embed}"
+    awk '{ sub(/bind \047\\\047/, "bind \\\\"); print }' "${repo_embed}/provision/tmux.sh" > "${repo_embed}/provision/tmux.sh.tmp"
+    mv "${repo_embed}/provision/tmux.sh.tmp" "${repo_embed}/provision/tmux.sh"
+    local real_embed_err="${test_dir}/real_embed.stderr"
+    local real_embed_failed=0
+    LINT_REPO_ROOT="${repo_embed}" bash "${REPO_ROOT}/scripts/lint.sh" >/dev/null 2>"${real_embed_err}" || real_embed_failed=1
+    if [ "${real_embed_failed}" -ne 1 ] || \
+       ! grep -Eq "provision/tmux\.sh:[0-9]+: contains" "${real_embed_err}"; then
+      real_embed_ok=0
+    elif grep -q "embedded provision\[.*\] (provision/tmux\.sh) does not match source file" "${real_embed_err}"; then
+      if ! grep -q "^-bind \\\\\\\\" "${real_embed_err}" || \
+         ! grep -q "^+bind \\\\" "${real_embed_err}"; then
+        real_embed_ok=0
+      fi
+    fi
+  fi
+
+  if [ "${embed_bs_failed}" -eq 1 ] && grep -Eq "provision/tmux\.sh:[0-9]+: contains" "${embed_bs_err}" && \
+     [ "${embed_single_paren_rc}" -eq 0 ] && \
+     [ "${embed_diff_failed}" -eq 1 ] && grep -q "embedded provision\[.*\] (provision/tmux\.sh) does not match source file" "${embed_diff_err}" && \
+     grep -q "^--- provision/tmux\.sh" "${embed_diff_err}" && grep -q "^+++ embedded:provision/tmux\.sh" "${embed_diff_err}" && \
+     [ "${embed_cmd_failed}" -eq 1 ] && grep -q "failed to embed coding-sandbox\.yaml with 'limactl template copy --embed'" "${embed_cmd_err}" && \
+     [ "${embed_len_failed}" -eq 1 ] && grep -q "embedded .provision length (1) is smaller than provision\[" "${embed_len_err}" && \
+     [ "${real_embed_ok}" -eq 1 ]; then
+    log_pass "${suite}: detects double backslashes in provision scripts (allowing single \\() and Lima embed mismatches"
+  else
+    log_fail "${suite}: failed provision embed checks (bs=${embed_bs_failed}, single_paren_rc=${embed_single_paren_rc}, diff=${embed_diff_failed}, cmd=${embed_cmd_failed}, len=${embed_len_failed}, real=${real_embed_ok})"
   fi
 }

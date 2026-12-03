@@ -267,7 +267,7 @@ inspect_herdr_config() {
       in_sq = 0
       while (i <= n) {
         if (in_ml_dq) {
-          if (substr(s, i, 1) == "\\") {
+          if (substr(s, i, 1) == "\134") {
             i += 2
             continue
           }
@@ -290,7 +290,7 @@ inspect_herdr_config() {
         }
         if (in_dq) {
           c = substr(s, i, 1)
-          if (c == "\\") {
+          if (c == "\134") {
             i += 2
             continue
           }

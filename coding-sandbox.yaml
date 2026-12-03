@@ -88,6 +88,7 @@ audio:
 # Lima はすべての mode: system を実行してから mode: user を実行する。
 # どのスクリプトも起動のたびに実行されるため、冪等に作ってある。
 # provision と probes のスクリプトは Go テンプレートとして展開されるため、`{{` を書かないこと。
+# また provision[].file で参照するスクリプトは Lima 埋め込み時に yq 文字列補間を通るため、`\\` を書かないこと（scripts/lint.sh で検査）。
 # apt-get update を 1 回に集約するため、サードパーティの apt リポジトリを登録するスクリプト（github-cli.sh, docker-engine.sh）を先に実行し、
 # apt-packages.sh で apt パッケージをまとめてインストールする
 provision:
@@ -412,7 +413,7 @@ probes:
           in_sq = 0
           while (i <= n) {
             if (in_ml_dq) {
-              if (substr(s, i, 1) == "\\") {
+              if (substr(s, i, 1) == "\134") {
                 i += 2
                 continue
               }
@@ -435,7 +436,7 @@ probes:
             }
             if (in_dq) {
               c = substr(s, i, 1)
-              if (c == "\\") {
+              if (c == "\134") {
                 i += 2
                 continue
               }

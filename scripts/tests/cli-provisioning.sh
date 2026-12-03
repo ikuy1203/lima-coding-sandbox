@@ -1131,6 +1131,22 @@ EOF
 [terminal.env]
 FOO = "bar"
 EOF
+  local hc_esc_str_home="${test_dir}/hc_esc_str_home"
+  mkdir -p "${hc_esc_str_home}/.local/bin" "${hc_esc_str_home}/.config/herdr"
+  cp "${hc_exist_home}/.local/bin/herdr" "${hc_esc_str_home}/.local/bin/herdr"
+  cat > "${hc_esc_str_home}/.config/herdr/config.toml" << 'EOF'
+[ui]
+dq_with_bs = "C:\\" # """ should stay comment
+dq_with_esc = "has \" and '''"
+ml_with_esc = """
+keep = \"""
+[terminal]
+shell_mode = "non_login"
+"""
+
+[terminal]
+new_cwd = "home"
+EOF
   (
     export "${test_env[@]}"
     export TMPDIR="${hc_tmp}"
@@ -1138,6 +1154,7 @@ EOF
     HOME="${hc_mlarr_root_home}" bash "${REPO_ROOT}/provision/herdr.sh" >/dev/null 2>&1
     HOME="${hc_mlstr_home}" bash "${REPO_ROOT}/provision/herdr.sh" >/dev/null 2>&1
     HOME="${hc_subtbl_home}" bash "${REPO_ROOT}/provision/herdr.sh" >/dev/null 2>&1
+    HOME="${hc_esc_str_home}" bash "${REPO_ROOT}/provision/herdr.sh" >/dev/null 2>&1
   )
   if ! { grep -qx 'shell_mode = "auto"' "${hc_mlarr_term_home}/.config/herdr/config.toml" && \
          ! grep -q 'shell_mode = "login"' "${hc_mlarr_term_home}/.config/herdr/config.toml" && \
@@ -1148,6 +1165,10 @@ EOF
          [ "$(grep -cx '\[terminal\]' "${hc_subtbl_home}/.config/herdr/config.toml" || true)" -eq 1 ] && \
          grep -qx 'shell_mode = "login"' "${hc_subtbl_home}/.config/herdr/config.toml"; }; then
     hc_failures+=("3.26h_nested_and_subtable")
+  fi
+  if ! { [ "$(grep -cx '\[terminal\]' "${hc_esc_str_home}/.config/herdr/config.toml" || true)" -eq 2 ] && \
+         grep -qx 'shell_mode = "login"' "${hc_esc_str_home}/.config/herdr/config.toml"; }; then
+    hc_failures+=("3.26h2_escaped_strings")
   fi
 
   # 3.26i CRLF 改行コードの維持（挿入・追記とも混在しないこと）

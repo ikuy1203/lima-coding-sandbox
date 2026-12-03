@@ -128,24 +128,37 @@ extract_tree_dir_files() {
 }
 
 # 1. provision/*.sh の整合性（coding-sandbox.yaml / ディスク上のファイル / README.md の「構成」と「ファイル構成」）
-yaml_provisions=$(
+yaml_provisions_indexed=$(
   awk '
-    /^provision:/ { in_prov = 1; next }
+    /^provision:/ { in_prov = 1; idx = -1; item_ind = -1; next }
     in_prov && /^[a-zA-Z]/ { in_prov = 0 }
     in_prov {
-      line = $0
-      sub(/#.*$/, "", line)
-      sub(/^[ \t]*-[ \t]*/, "", line)
-      sub(/^[ \t]+/, "", line)
-      if (line ~ /^file:[ \t]*/) {
-        sub(/^file:[ \t]*/, "", line)
-        gsub(/^["'\'']|["'\'']$/, "", line)
-        sub(/[ \t]+$/, "", line)
-        if (line != "") print line
+      raw = $0
+      sub(/#.*$/, "", raw)
+      if (raw ~ /^[ \t]*$/) next
+      if (match(raw, /^[ \t]*-([ \t]|$)/)) {
+        match(raw, /^[ \t]*/)
+        cur_ind = RLENGTH
+        if (item_ind < 0 || cur_ind <= item_ind) {
+          item_ind = cur_ind
+          idx++
+          sub(/^[ \t]*-[ \t]*/, "", raw)
+        } else {
+          sub(/^[ \t]+/, "", raw)
+        }
+      } else {
+        sub(/^[ \t]+/, "", raw)
+      }
+      if (raw ~ /^file:[ \t]*/) {
+        sub(/^file:[ \t]*/, "", raw)
+        gsub(/^["'\'']|["'\'']$/, "", raw)
+        sub(/[ \t]+$/, "", raw)
+        if (raw != "" && idx >= 0) print idx ":" raw
       }
     }
-  ' "${template}" | sort -u
+  ' "${template}"
 )
+yaml_provisions=$(printf '%s\n' "${yaml_provisions_indexed}" | sed 's/^[0-9]*://' | sort -u)
 disk_provisions=$(printf '%s\n' provision/*.sh | sort -u)
 
 check_set_equal \
@@ -1664,6 +1677,55 @@ if [ -d ".github/actions" ]; then
     [ -n "${wf}" ] || continue
     check_workflow_run_expressions "${wf}"
   done <<< "${action_yamls}"
+fi
+
+# 8. provision[].file スクリプトの Lima 埋め込み時 yq 二重アンエスケープ防止検査
+# （Lima は file: を Go %q で yq 式へ渡すため、yq 文字列補間により \\ が変形する）
+for prov_file in provision/*.sh; do
+  [ -f "${prov_file}" ] || continue
+  bad_lines=$(
+    awk '
+      index($0, "\\\\") > 0 {
+        print NR
+      }
+    ' "${prov_file}"
+  )
+  while IFS= read -r bad_line; do
+    [ -n "${bad_line}" ] || continue
+    lint_err "${prov_file}:${bad_line}: contains '\\\\' which is altered or interpolated by Lima yq embedding"
+  done <<< "${bad_lines}"
+done
+
+embedded_template="${LIMA_HOME}/embedded.yaml"
+if ! limactl template copy --embed "${template}" "${embedded_template}"; then
+  lint_err "failed to embed ${template} with 'limactl template copy --embed'"
+else
+  if ! embedded_prov_count=$(limactl template yq "${embedded_template}" '.provision | length'); then
+    lint_err "failed to read .provision length from embedded ${template}"
+  elif ! [[ "${embedded_prov_count}" =~ ^[0-9]+$ ]]; then
+    lint_err "unexpected .provision length from embedded ${template}: '${embedded_prov_count}'"
+  else
+    while IFS=: read -r prov_idx prov_file; do
+      [ -n "${prov_idx}" ] || continue
+      [ -f "${prov_file}" ] || continue
+      if [ "${prov_idx}" -ge "${embedded_prov_count}" ]; then
+        lint_err "embedded .provision length (${embedded_prov_count}) is smaller than provision[${prov_idx}] (${prov_file})"
+        continue
+      fi
+      expected_prov="${LIMA_HOME}/expected_prov_${prov_idx}.sh"
+      actual_prov="${LIMA_HOME}/actual_prov_${prov_idx}.sh"
+      # limactl template yq は文字列出力の末尾に改行を 1 つ付与するため、元ファイル側にも 1 つ付与して比較する
+      { cat "${prov_file}"; printf '\n'; } > "${expected_prov}"
+      if ! limactl template yq "${embedded_template}" ".provision[${prov_idx}].script" > "${actual_prov}"; then
+        lint_err "failed to read .provision[${prov_idx}].script from embedded ${template}"
+        continue
+      fi
+      if ! cmp -s "${expected_prov}" "${actual_prov}"; then
+        lint_err "embedded provision[${prov_idx}] (${prov_file}) does not match source file after 'limactl template copy --embed'"
+        diff -u --label "${prov_file}" --label "embedded:${prov_file}" "${expected_prov}" "${actual_prov}" >&2 || true
+      fi
+    done <<< "${yaml_provisions_indexed}"
+  fi
 fi
 
 if [ "${lint_errors}" -gt 0 ]; then

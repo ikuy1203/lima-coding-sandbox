@@ -136,6 +136,24 @@ EOF
   local catppuccin_tag
   catppuccin_tag=$(GIT_CONFIG_GLOBAL=/dev/null git -C "${home1}/.tmux/plugins/tmux" describe --tags --exact-match 2>/dev/null || true)
 
+  local tmux_key_ok=1
+  # tmux がない環境では実バイナリでのバインド検証をスキップする（設定行の grep 検証は常時実行）
+  if command -v tmux >/dev/null 2>&1; then
+    # macOS の Unix ドメインソケット長上限（104 バイト）を避けるため /tmp 配下の短いパスを使う
+    local verify_sock_dir verify_sock verify_keys
+    verify_sock_dir=$(mktemp -d /tmp/lcs-tmux.XXXXXX)
+    verify_sock="${verify_sock_dir}/s"
+    verify_keys=$(
+      unset TMUX
+      HOME="${home1}" tmux -S "${verify_sock}" -f "${home1}/.tmux.conf" new-session -d -s verify \; list-keys -T prefix 2>/dev/null || true
+    )
+    HOME="${home1}" tmux -S "${verify_sock}" kill-server >/dev/null 2>&1 || true
+    rm -rf "${verify_sock_dir}"
+    if ! printf '%s\n' "${verify_keys}" | grep -F 'split-window -h -c "#{pane_current_path}"' | grep -Eq 'bind-key[[:space:]]+-T prefix \\\\[[:space:]]+'; then
+      tmux_key_ok=0
+    fi
+  fi
+
   if [ "${run1_ok}" -eq 1 ] && [ "${run2_ok}" -eq 1 ] && \
      [ "${clones_first}" -eq 5 ] && [ "${clones_second}" -eq 5 ] && \
      [ "${all_plugins_ok}" -eq 1 ] && [ "${catppuccin_tag}" = "v2.3.2" ] && \
@@ -144,10 +162,12 @@ EOF
      grep -Fq 'set -g bell-action any' "${home1}/.tmux.conf" && \
      grep -Fq 'set -g visual-bell off' "${home1}/.tmux.conf" && \
      grep -Fq 'xterm*:clipboard:RGB:hyperlinks' "${home1}/.tmux.conf" && \
+     grep -Fxq "bind '\\' split-window -h -c \"#{pane_current_path}\"" "${home1}/.tmux.conf" && \
+     [ "${tmux_key_ok}" -eq 1 ] && \
      ! grep -qi 'fish' "${home1}/.tmux.conf"; then
     log_pass "${suite}: initial provisioning creates ~/.tmux.conf and clones all 5 plugins idempotently"
   else
-    log_fail "${suite}: initial/idempotent provisioning failed (run1=${run1_ok}, run2=${run2_ok}, c1=${clones_first}, c2=${clones_second}, plugins=${all_plugins_ok}, tag=${catppuccin_tag})"
+    log_fail "${suite}: initial/idempotent provisioning failed (run1=${run1_ok}, run2=${run2_ok}, c1=${clones_first}, c2=${clones_second}, plugins=${all_plugins_ok}, tag=${catppuccin_tag}, key=${tmux_key_ok})"
   fi
 
   # 3b.2 既存の ~/.tmux.conf および XDG 設定（プラグイン宣言あり）を保護し、TPM と同じ配置先を使うこと
